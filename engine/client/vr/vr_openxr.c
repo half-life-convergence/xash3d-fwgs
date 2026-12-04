@@ -375,6 +375,7 @@ static CVAR_DEFINE_AUTO( vr_debug_unfocused, "0", 0, "developer: act as if the h
 #define VR_PANEL_TEXT 0.5f // LOADING image width, part of the panel's width
 #define VR_HOLD_FRAMES 5 // after loading, rendered frames before the world is shown...
 #define VR_HOLD_TIME 0.25 // ... and seconds, so the first hitches stay hidden
+#define VR_HOLD_SETTLE_MAX 3.0 // at most this many seconds of holding for the menu scene to settle (VR_MainMenuSettling), in case server time stalls
 
 // the player's collision box never follows the head more than this per
 // movement command, a lost tracking frame can't throw him across the room
@@ -3624,8 +3625,12 @@ static void VR_UpdateTransition( void )
 		if( vr.eyes_written )
 			vr.hold_frames++;
 
-		if( vr.hold_frames >= VR_HOLD_FRAMES && now - vr.transition_time >= VR_HOLD_TIME )
+		// the main menu's scene also waits for its NPCs to take their places
+		if( vr.hold_frames >= VR_HOLD_FRAMES && now - vr.transition_time >= VR_HOLD_TIME
+			&& ( !VR_MainMenuSettling( ) || now - vr.transition_time >= VR_HOLD_SETTLE_MAX ))
 		{
+			if( cl.background )
+				Con_Printf( "VR: menu scene shown after holding %.2f s, server time %.2f\n", now - vr.transition_time, cl.mtime[0] );
 			VR_SetTransition( VR_TRANSITION_FADEIN, now );
 			vr.load_fade = vr_loadfade.value > 0.0f ? 1.0f : 0.0f;
 		}

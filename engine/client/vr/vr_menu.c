@@ -80,6 +80,7 @@ player stands (VR_MainMenuPlace), since spawn points are often cramped.
 #define VR_MENU_RELEASE   0.35f // ... and must go back under this before the next click
 #define VR_BEAM_MISS      0.6f  // metres the laser beam reaches when it misses the panel
 #define VR_MAIN_LAUNCH_HOLD 2.0 // seconds the main menu stays shut after it started a game, so it doesn't reopen before the load begins
+#define VR_MAIN_SETTLE 1.5 // seconds of server time the menu scene runs behind the loading panel, so its NPCs reach their places (VR_MainMenuSettling)
 
 typedef enum
 {
@@ -310,7 +311,32 @@ static qboolean VR_MainMenuAvailable( void )
 {
 	return vr_mainmenu.value && cls.state == ca_active && cl.background && !cls.demoplayback
 		&& cls.key_dest != key_console && !cls.disable_screen && !UI_CreditsActive( )
-		&& GameState->curstate == STATE_RUNFRAME && GameState->nextstate == STATE_RUNFRAME;
+		&& GameState->curstate == STATE_RUNFRAME && GameState->nextstate == STATE_RUNFRAME
+		&& !VR_MainMenuSettling( );
+}
+
+/*
+VR_MainMenuSettling
+
+True for the first VR_MAIN_SETTLE seconds of server time on the menu's
+background map. The map's scripted_sequences only start a second after
+it spawns (CCineMonster::Spawn), and until then the NPCs stand where the
+mapper put them, not where the scene shows them (Barney beside his desk
+instead of in his chair). VR_UpdateTransition keeps the loading panel up
+meanwhile, and the menu opens once the scene is shown. The server spawns
+every map at 1.0 s.
+*/
+qboolean VR_MainMenuSettling( void )
+{
+	return vr_mainmenu.value && VR_Active( ) && SV_Active( ) && sv.background && sv.time < 1.0 + VR_MAIN_SETTLE;
+}
+
+qboolean VR_MainMenuOverWorld( void )
+{
+	// the eyes draw the scene while it settles too: the loading panel
+	// covers it, but the hold counts drawn frames and the menu's placement
+	// needs a fresh head pose
+	return ( vrm.open && vrm.main ) || VR_MainMenuSettling( );
 }
 
 qboolean VR_MenuOpen( void )

@@ -116,9 +116,10 @@ void VR_LoadModels( void );
 // (the menu's laser beam) with the TriAPI
 void VR_DrawTransparent( void );
 
-// called by V_RenderView: the VR main menu is up over its background map,
-// so the eyes draw the world even though Half-Life's menu is active
-qboolean VR_MainMenuOpen( void );
+// called by V_RenderView: the VR main menu is up over its background map
+// (or the scene is settling behind the loading panel), so the eyes draw
+// the world even though Half-Life's menu is active
+qboolean VR_MainMenuOverWorld( void );
 
 // extra ref_viewpass_t flags for the desktop pass of a frame whose eyes were drawn
 int VR_DesktopPassFlags( void );
