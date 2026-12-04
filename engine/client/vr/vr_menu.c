@@ -33,13 +33,14 @@ Nothing here loads anything while the menu is up: the sprites and sounds
 come in with the map (VR_LoadMenuAssets).
 
 The same panel is the main menu. In VR, when Half-Life's menu is up with
-nothing running, VR_MainMenuStart loads vr_mainmenu_map as the engine's
-background map (map_background: the player is frozen, nothing attacks,
+nothing running, VR_MainMenuStart loads vr_mainmenu_scene's map as the
+engine's background map (map_background: the player is frozen, nothing attacks,
 Half-Life's menu stays active over it). While that runs, the eyes draw
 the world (cl_view.c asks VR_MainMenuOpen) and the panel opens on its own
 with the main menu's pages instead of the pause menu's. The menu button
 swaps between it and Half-Life's 2D menu (vrm.gamemenu), which the eyes
-then get as the desktop copy, as before.
+then get as the desktop copy, as before. The scene can name where the
+player stands (VR_MainMenuPlace), since spawn points are often cramped.
 */
 
 #include "common.h"
@@ -51,6 +52,7 @@ then get as the desktop copy, as before.
 #include "ref_common.h" // refState, R_GetTextureParms
 #include "const.h" // kRenderTransAdd
 #include "platform/platform.h" // Platform_DoubleTime
+#include "server.h" // sv, svs: placing the player on the background map
 
 // Half-Life's HUD colors (hud.h in the client: RGB_YELLOWISH, RGB_REDISH)
 #define VR_MENU_R 255
@@ -201,8 +203,8 @@ static const vr_menu_pic_def_t vr_bucket_defs[5][2] =
 #define VR_SND_SELECT "common/wpn_select.wav"
 
 static CVAR_DEFINE_AUTO( vr_menu, "1", FCVAR_ARCHIVE, "the controller's menu button opens the VR pause menu in a game; 0 = Half-Life's 2D menu" );
-static CVAR_DEFINE_AUTO( vr_mainmenu, "1", FCVAR_ARCHIVE, "in VR, the main menu is a panel over a 3D scene (vr_mainmenu_map) instead of Half-Life's 2D menu" );
-static CVAR_DEFINE_AUTO( vr_mainmenu_map, "c1a0", FCVAR_ARCHIVE, "the map the VR main menu runs as its background scene" );
+static CVAR_DEFINE_AUTO( vr_mainmenu, "1", FCVAR_ARCHIVE, "in VR, the main menu is a panel over a 3D scene (vr_mainmenu_scene) instead of Half-Life's 2D menu" );
+static CVAR_DEFINE_AUTO( vr_mainmenu_scene, "c1a0 60 380 -204 180", FCVAR_ARCHIVE, "the VR main menu's background scene: \"map\" or \"map x y z yaw\" (where the player stands: the standing player's origin, as vr_info prints it)" );
 static CVAR_DEFINE_AUTO( vr_debug_menupoint, "", 0, "developer: point at \"x y\" panel pixels on the VR menu instead of with the right hand (the panel is 1024 x 704)" );
 
 static struct
@@ -211,6 +213,7 @@ static struct
 	qboolean main; // the open menu is the main menu (background map), not the pause menu
 	qboolean gamemenu; // on the background map, the player chose Half-Life's 2D menu
 	qboolean bg_started; // VR_MainMenuStart loaded the background since the last real game
+	qboolean placed; // VR_MainMenuPlace ran for this background map
 	double   launch_until; // the main menu started a game: don't reopen it before this
 	int      page;
 	int      hover; // item pointed at, -1 = none
@@ -331,9 +334,94 @@ arms it again for the next visit (quitting to the menu). Executed
 directly rather than through the command buffer, so the load is set up
 in this frame and the loading panel goes out with it.
 */
+/*
+VR_ParseScene
+
+vr_mainmenu_scene: the map, then optionally where the player stands.
+Returns false without a map; *has_spot says whether a spot was given.
+*/
+static qboolean VR_ParseScene( char *map, size_t size, vec3_t origin, float *yaw, qboolean *has_spot )
+{
+	char name[MAX_QPATH];
+	int n = sscanf( vr_mainmenu_scene.string, "%63s %f %f %f %f", name, &origin[0], &origin[1], &origin[2], yaw );
+
+	*has_spot = n == 5;
+	if( n < 1 )
+		return false;
+	Q_strncpy( map, name, size );
+	return true;
+}
+
+/*
+VR_MainMenuPlace
+
+Moves the player on the background map to vr_mainmenu_scene's spot, once
+the map's player has spawned (the loading panel still covers it). Done on
+the server: the frozen player stays there, prediction starts from it, and
+fixangle sends the facing, which VR_SetAngles turns into the body's yaw.
+Only on the scene's own map, so a stale spot never lands in another map.
+force: now, again (vr_mainmenu_place).
+*/
+static void VR_MainMenuPlace( qboolean force )
+{
+	char map[MAX_QPATH];
+	vec3_t origin;
+	float yaw = 0.0f;
+	qboolean has_spot;
+	edict_t *ent;
+
+	if( !SV_Active( ) || !sv.background || !svs.clients )
+	{
+		vrm.placed = false;
+		return;
+	}
+
+	if( vrm.placed && !force )
+		return;
+
+	if( svs.clients[0].state != cs_spawned || !( ent = svs.clients[0].edict ))
+		return;
+
+	vrm.placed = true;
+
+	if( !VR_ParseScene( map, sizeof( map ), origin, &yaw, &has_spot ) || !has_spot )
+		return;
+
+	if( Q_stricmp( map, sv.name ))
+	{
+		if( force )
+			Con_Printf( "VR: vr_mainmenu_scene's spot is for %s, this is %s\n", map, sv.name );
+		return;
+	}
+
+	VectorCopy( origin, ent->v.origin );
+	VectorClear( ent->v.velocity );
+	VectorSet( ent->v.angles, 0.0f, yaw, 0.0f );
+	VectorCopy( ent->v.angles, ent->v.v_angle );
+	ent->v.fixangle = 1;
+	SV_LinkEdict( ent, false );
+
+	Con_Reportf( "VR: main menu scene: player placed at %.0f %.0f %.0f yaw %.0f\n", origin[0], origin[1], origin[2], yaw );
+}
+
+static void VR_MainMenuPlace_f( void )
+{
+	if( !SV_Active( ) || !sv.background )
+	{
+		Con_Printf( "VR: vr_mainmenu_place only works on a background map (map_background)\n" );
+		return;
+	}
+	VR_MainMenuPlace( true );
+}
+
 void VR_MainMenuStart( void )
 {
-	const char *map = vr_mainmenu_map.string;
+	char map[MAX_QPATH];
+	vec3_t origin;
+	float yaw;
+	qboolean has_spot;
+
+	VR_MainMenuPlace( false );
 
 	if( cls.state == ca_active && !cl.background )
 	{
@@ -341,7 +429,7 @@ void VR_MainMenuStart( void )
 		return;
 	}
 
-	if( !vr_mainmenu.value || vrm.bg_started || !map[0] )
+	if( !vr_mainmenu.value || vrm.bg_started || !VR_ParseScene( map, sizeof( map ), origin, &yaw, &has_spot ))
 		return;
 
 	if( cls.state != ca_disconnected || SV_Active( ) || cls.demoplayback || cls.key_dest != key_menu
@@ -952,7 +1040,7 @@ void VR_MenuInfo( void )
 {
 	Con_Printf( "VR: main menu %s, scene %s%s%s\n",
 		VR_MainMenuOpen( ) ? "open" : VR_MainMenuAvailable( ) ? "closed" : "not available here",
-		vr_mainmenu_map.string, cl.background ? " (background map running)" : "",
+		vr_mainmenu_scene.string, cl.background ? " (background map running)" : "",
 		vrm.gamemenu ? ", showing Half-Life's menu" : "" );
 	Con_Printf( "VR: %s menu %s%s, page %s, pointing at %s, cursor %s %.0f %.0f, dim %.2f%s\n",
 		vrm.main ? "main" : "pause", vrm.open ? "open" : "closed", ( vrm.main || VR_MenuAvailable( )) ? "" : " (not available here)",
@@ -977,9 +1065,10 @@ void VR_MenuInit( void )
 {
 	Cvar_RegisterVariable( &vr_menu );
 	Cvar_RegisterVariable( &vr_mainmenu );
-	Cvar_RegisterVariable( &vr_mainmenu_map );
+	Cvar_RegisterVariable( &vr_mainmenu_scene );
 	Cvar_RegisterVariable( &vr_debug_menupoint );
 	Cmd_AddCommand( "vr_pausemenu", VR_Menu_f, "open or close the VR pause menu (or the main menu on its scene)" );
+	Cmd_AddCommand( "vr_mainmenu_place", VR_MainMenuPlace_f, "move the player to vr_mainmenu_scene's spot now, on a background map (to try spots, also without VR)" );
 	Cmd_AddCommand( "vr_debug_menuclick", VR_DebugMenuClick_f, "developer: click the VR menu once, as if the right trigger was pulled" );
 }
 
