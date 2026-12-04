@@ -4003,7 +4003,7 @@ static void VR_Info_f( void )
 {
 	if( !vr.initialized )
 	{
-		Con_Printf( "VR: not active (start the engine with -vr)\n" );
+		Con_Printf( "VR: not active (started with -novr, or OpenXR failed to start, see the log)\n" );
 		return;
 	}
 
@@ -4179,7 +4179,7 @@ void VR_Init( void )
 	Cmd_AddCommand( "vr_recenter", VR_Recenter_f, "put the player back under the real head" );
 	Cmd_AddCommand( "vr_calibrate", VR_Calibrate_f, "stand or sit normally and run it: sets vr_heightoffset so your head is at the game's eye height" );
 
-	if( !Sys_CheckParm( "-vr" ))
+	if( Sys_CheckParm( "-novr" ))
 		return;
 
 	if( !Sys_LoadLibrary( &openxr_loader_info ))

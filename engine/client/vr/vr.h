@@ -19,8 +19,8 @@ GNU General Public License for more details.
 #if XASH_OPENXR
 
 // called from CL_Init after VID_Init and from CL_Shutdown before R_Shutdown
-// VR only starts when the engine was launched with -vr, so a VR-enabled
-// build behaves exactly like the desktop build otherwise
+// VR starts by default in a VR-enabled build. With -novr, or when OpenXR or the
+// headset isn't available, it behaves exactly like the desktop build
 void VR_Init( void );
 void VR_Shutdown( void );
 qboolean VR_Active( void );
