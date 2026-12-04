@@ -31,6 +31,15 @@ light to the world behind it exactly like the HUD does on the desktop.
 The right hand points (its aim ray onto the panel), the trigger clicks.
 Nothing here loads anything while the menu is up: the sprites and sounds
 come in with the map (VR_LoadMenuAssets).
+
+The same panel is the main menu. In VR, when Half-Life's menu is up with
+nothing running, VR_MainMenuStart loads vr_mainmenu_map as the engine's
+background map (map_background: the player is frozen, nothing attacks,
+Half-Life's menu stays active over it). While that runs, the eyes draw
+the world (cl_view.c asks VR_MainMenuOpen) and the panel opens on its own
+with the main menu's pages instead of the pause menu's. The menu button
+swaps between it and Half-Life's 2D menu (vrm.gamemenu), which the eyes
+then get as the desktop copy, as before.
 */
 
 #include "common.h"
@@ -41,6 +50,7 @@ come in with the map (VR_LoadMenuAssets).
 #include "vr_local.h"
 #include "ref_common.h" // refState, R_GetTextureParms
 #include "const.h" // kRenderTransAdd
+#include "platform/platform.h" // Platform_DoubleTime
 
 // Half-Life's HUD colors (hud.h in the client: RGB_YELLOWISH, RGB_REDISH)
 #define VR_MENU_R 255
@@ -67,6 +77,7 @@ come in with the map (VR_LoadMenuAssets).
 #define VR_MENU_PRESS     0.75f // trigger pulled this far clicks
 #define VR_MENU_RELEASE   0.35f // ... and must go back under this before the next click
 #define VR_BEAM_MISS      0.6f  // metres the laser beam reaches when it misses the panel
+#define VR_MAIN_LAUNCH_HOLD 2.0 // seconds the main menu stays shut after it started a game, so it doesn't reopen before the load begins
 
 typedef enum
 {
@@ -77,6 +88,12 @@ typedef enum
 	VR_MA_QUIT,
 	VR_MA_QUIT_YES,
 	VR_MA_QUIT_NO,
+	VR_MA_NEWGAME,
+	VR_MA_HAZARD,
+	VR_MA_SKILL_EASY,
+	VR_MA_SKILL_MEDIUM,
+	VR_MA_SKILL_HARD,
+	VR_MA_BACK, // to the main menu's first page
 } vr_menu_action_t;
 
 typedef struct
@@ -108,13 +125,43 @@ static const vr_menu_item_t vr_menu_quit_items[] =
 	{ "Cancel", "Back to the menu.", VR_MA_QUIT_NO },
 };
 
-#define VR_PAGE_MAIN 0
-#define VR_PAGE_QUIT 1
+// the main menu, over the background map
+static const vr_menu_item_t vr_menu_title_items[] =
+{
+	{ "New game", "Start Half-Life from the beginning.", VR_MA_NEWGAME },
+	{ "Hazard course", "Learn to move and fight in the HEV suit.", VR_MA_HAZARD },
+	{ "Load quick save", "Carry on from the last quick save.", VR_MA_QUICKLOAD },
+	{ "Game menu", "Half-Life's own menu: saved games and options.", VR_MA_GAMEMENU },
+	{ "Quit", "Leave Half-Life.", VR_MA_QUIT },
+};
+
+static const vr_menu_item_t vr_menu_skill_items[] =
+{
+	{ "Easy", "Enemies are weaker and do less damage.", VR_MA_SKILL_EASY },
+	{ "Medium", "Half-Life as it was meant to be played.", VR_MA_SKILL_MEDIUM },
+	{ "Hard", "Enemies are tougher and hit harder.", VR_MA_SKILL_HARD },
+	{ "Back", "Back to the main menu.", VR_MA_BACK },
+};
+
+static const vr_menu_item_t vr_menu_mainquit_items[] =
+{
+	{ "Quit", "Close Half-Life.", VR_MA_QUIT_YES },
+	{ "Cancel", "Back to the main menu.", VR_MA_BACK },
+};
+
+#define VR_PAGE_MAIN     0
+#define VR_PAGE_QUIT     1
+#define VR_PAGE_TITLE    2
+#define VR_PAGE_SKILL    3
+#define VR_PAGE_MAINQUIT 4
 
 static const vr_menu_page_t vr_menu_pages[] =
 {
 	{ "Paused", vr_menu_main_items, ARRAYSIZE( vr_menu_main_items ) },
 	{ "Quit Half-Life?", vr_menu_quit_items, ARRAYSIZE( vr_menu_quit_items ) },
+	{ "Half-Life", vr_menu_title_items, ARRAYSIZE( vr_menu_title_items ) },
+	{ "Difficulty", vr_menu_skill_items, ARRAYSIZE( vr_menu_skill_items ) },
+	{ "Quit Half-Life?", vr_menu_mainquit_items, ARRAYSIZE( vr_menu_mainquit_items ) },
 };
 
 // a rectangle of a sprite's first frame, in the sprite's pixels
@@ -154,11 +201,17 @@ static const vr_menu_pic_def_t vr_bucket_defs[5][2] =
 #define VR_SND_SELECT "common/wpn_select.wav"
 
 static CVAR_DEFINE_AUTO( vr_menu, "1", FCVAR_ARCHIVE, "the controller's menu button opens the VR pause menu in a game; 0 = Half-Life's 2D menu" );
+static CVAR_DEFINE_AUTO( vr_mainmenu, "1", FCVAR_ARCHIVE, "in VR, the main menu is a panel over a 3D scene (vr_mainmenu_map) instead of Half-Life's 2D menu" );
+static CVAR_DEFINE_AUTO( vr_mainmenu_map, "c1a0", FCVAR_ARCHIVE, "the map the VR main menu runs as its background scene" );
 static CVAR_DEFINE_AUTO( vr_debug_menupoint, "", 0, "developer: point at \"x y\" panel pixels on the VR menu instead of with the right hand (the panel is 1024 x 704)" );
 
 static struct
 {
 	qboolean open;
+	qboolean main; // the open menu is the main menu (background map), not the pause menu
+	qboolean gamemenu; // on the background map, the player chose Half-Life's 2D menu
+	qboolean bg_started; // VR_MainMenuStart loaded the background since the last real game
+	double   launch_until; // the main menu started a game: don't reopen it before this
 	int      page;
 	int      hover; // item pointed at, -1 = none
 	XrPosef  pose; // in the play space, set when the menu opens
@@ -244,9 +297,68 @@ static qboolean VR_MenuAvailable( void )
 		&& cls.key_dest == key_game && !UI_IsVisible( ) && !cls.disable_screen;
 }
 
+/*
+VR_MainMenuAvailable
+
+The main menu belongs to the background map, once it's loaded and while
+nothing else (a load, the console) is in front of it.
+*/
+static qboolean VR_MainMenuAvailable( void )
+{
+	return vr_mainmenu.value && cls.state == ca_active && cl.background && !cls.demoplayback
+		&& cls.key_dest != key_console && !cls.disable_screen && !UI_CreditsActive( )
+		&& GameState->curstate == STATE_RUNFRAME && GameState->nextstate == STATE_RUNFRAME;
+}
+
 qboolean VR_MenuOpen( void )
 {
 	return vrm.open;
+}
+
+qboolean VR_MainMenuOpen( void )
+{
+	return vrm.open && vrm.main;
+}
+
+/*
+VR_MainMenuStart
+
+Once a frame while the session runs (VR_PollEvents, the top of the
+client frame): at Half-Life's main menu with nothing running, loads the
+VR main menu's scene as the background map. Once per stay at the menu,
+so a missing or broken map doesn't load over and over; a real game
+arms it again for the next visit (quitting to the menu). Executed
+directly rather than through the command buffer, so the load is set up
+in this frame and the loading panel goes out with it.
+*/
+void VR_MainMenuStart( void )
+{
+	const char *map = vr_mainmenu_map.string;
+
+	if( cls.state == ca_active && !cl.background )
+	{
+		vrm.bg_started = false;
+		return;
+	}
+
+	if( !vr_mainmenu.value || vrm.bg_started || !map[0] )
+		return;
+
+	if( cls.state != ca_disconnected || SV_Active( ) || cls.demoplayback || cls.key_dest != key_menu
+		|| !UI_IsVisible( ) || UI_CreditsActive( )
+		|| GameState->curstate != STATE_RUNFRAME || GameState->nextstate != STATE_RUNFRAME )
+		return;
+
+	vrm.bg_started = true;
+
+	if( !FS_FileExists( va( "maps/%s.bsp", map ), false ))
+	{
+		Con_Printf( S_WARN "VR: main menu scene maps/%s.bsp not found, Half-Life's menu stays\n", map );
+		return;
+	}
+
+	Con_Reportf( "VR: loading the main menu scene %s\n", map );
+	Cmd_ExecuteString( va( "map_background %s", map ));
 }
 
 static void VR_MenuSetOpen( qboolean open, qboolean sound )
@@ -255,7 +367,7 @@ static void VR_MenuSetOpen( qboolean open, qboolean sound )
 		return;
 
 	vrm.open = open;
-	vrm.page = VR_PAGE_MAIN;
+	vrm.page = vrm.main ? VR_PAGE_TITLE : VR_PAGE_MAIN;
 	vrm.hover = -1;
 	vrm.cursor_valid = false;
 	vrm.beam_valid = false;
@@ -274,7 +386,15 @@ static void VR_MenuSetOpen( qboolean open, qboolean sound )
 
 	if( sound )
 		VR_MenuSound( open ? VR_SND_OPEN : VR_SND_CLOSE );
-	Con_Reportf( "VR: pause menu %s\n", open ? "open" : "closed" );
+	Con_Reportf( "VR: %s menu %s\n", vrm.main ? "main" : "pause", open ? "open" : "closed" );
+}
+
+static void VR_MainMenuSetOpen( qboolean open, qboolean sound )
+{
+	if( open && !vrm.open )
+		vrm.main = true;
+	VR_MenuSetOpen( open, sound );
+	vrm.hold_fire = false; // there's no gun on the background map
 }
 
 /*
@@ -284,22 +404,40 @@ The controller's menu button: opens the menu in a game, closes it when
 it's up. Anywhere else (Half-Life's own menu, the console, not in a game)
 it toggles Half-Life's 2D menu as before.
 */
-void VR_MenuButton( void )
+static qboolean VR_MenuToggle( void )
 {
-	if( vrm.open )
+	if( vrm.open && vrm.main )
+	{
+		// over to Half-Life's 2D menu, which is still up behind ours
+		vrm.gamemenu = true;
+		VR_MainMenuSetOpen( false, true );
+	}
+	else if( vrm.open )
 		VR_MenuSetOpen( false, true );
 	else if( VR_MenuAvailable( ))
+	{
+		vrm.main = false;
 		VR_MenuSetOpen( true, true );
-	else Cbuf_AddText( "togglemenu\n" );
+	}
+	else if( VR_MainMenuAvailable( ))
+	{
+		vrm.gamemenu = false;
+		VR_MainMenuSetOpen( true, true );
+	}
+	else return false;
+	return true;
+}
+
+void VR_MenuButton( void )
+{
+	if( !VR_MenuToggle( ))
+		Cbuf_AddText( "togglemenu\n" );
 }
 
 static void VR_Menu_f( void )
 {
-	if( vrm.open )
-		VR_MenuSetOpen( false, true );
-	else if( VR_MenuAvailable( ))
-		VR_MenuSetOpen( true, true );
-	else Con_Printf( "VR: the pause menu only opens in a running singleplayer game\n" );
+	if( !VR_MenuToggle( ))
+		Con_Printf( "VR: the VR menu only opens in a running singleplayer game or on the main menu's scene\n" );
 }
 
 static void VR_DebugMenuClick_f( void )
@@ -460,6 +598,21 @@ static int VR_MenuHitItem( float x, float y )
 	return -1;
 }
 
+// closes the menu and runs a command that starts a game (or loads one)
+static void VR_MenuLaunch( const char *cmd )
+{
+	if( vrm.main )
+	{
+		// the load only starts when the command buffer runs, next frame:
+		// keep the main menu from opening again until then, and come back
+		// if nothing was loaded (no quick save)
+		vrm.launch_until = Platform_DoubleTime( ) + VR_MAIN_LAUNCH_HOLD;
+		VR_MainMenuSetOpen( false, false );
+	}
+	else VR_MenuSetOpen( false, false );
+	Cbuf_AddText( cmd );
+}
+
 static void VR_MenuActivate( vr_menu_action_t action )
 {
 	switch( action )
@@ -473,15 +626,43 @@ static void VR_MenuActivate( vr_menu_action_t action )
 		Cbuf_AddText( "save quick\n" );
 		break;
 	case VR_MA_QUICKLOAD:
-		VR_MenuSetOpen( false, false );
-		Cbuf_AddText( "load quick\n" );
+		VR_MenuLaunch( "load quick\n" );
 		break;
 	case VR_MA_GAMEMENU:
-		VR_MenuSetOpen( false, false );
-		Cbuf_AddText( "togglemenu\n" );
+		if( vrm.main )
+		{
+			// Half-Life's 2D menu is up behind ours already
+			vrm.gamemenu = true;
+			VR_MainMenuSetOpen( false, false );
+		}
+		else
+		{
+			VR_MenuSetOpen( false, false );
+			Cbuf_AddText( "togglemenu\n" );
+		}
 		break;
 	case VR_MA_QUIT:
-		vrm.page = VR_PAGE_QUIT;
+		vrm.page = vrm.main ? VR_PAGE_MAINQUIT : VR_PAGE_QUIT;
+		vrm.hover = -1;
+		break;
+	case VR_MA_NEWGAME:
+		vrm.page = VR_PAGE_SKILL;
+		vrm.hover = -1;
+		break;
+	case VR_MA_HAZARD:
+		VR_MenuLaunch( "hazardcourse\n" );
+		break;
+	case VR_MA_SKILL_EASY:
+		VR_MenuLaunch( "skill 1\nnewgame\n" );
+		break;
+	case VR_MA_SKILL_MEDIUM:
+		VR_MenuLaunch( "skill 2\nnewgame\n" );
+		break;
+	case VR_MA_SKILL_HARD:
+		VR_MenuLaunch( "skill 3\nnewgame\n" );
+		break;
+	case VR_MA_BACK:
+		vrm.page = VR_PAGE_TITLE;
 		vrm.hover = -1;
 		break;
 	case VR_MA_QUIT_YES:
@@ -524,11 +705,23 @@ void VR_MenuUpdate( void )
 		click = true;
 	}
 
-	if( vrm.open && !VR_MenuAvailable( ))
-		VR_MenuSetOpen( false, false );
+	if( vrm.open && !( vrm.main ? VR_MainMenuAvailable( ) : VR_MenuAvailable( )))
+	{
+		if( vrm.main )
+			VR_MainMenuSetOpen( false, false );
+		else VR_MenuSetOpen( false, false );
+	}
 
-	// fade the world down and back up
-	if( vrm.open )
+	// off the background map the next visit starts with our menu again
+	if( !cl.background )
+		vrm.gamemenu = false;
+
+	// the main menu opens by itself over its scene
+	if( !vrm.open && !vrm.gamemenu && now >= vrm.launch_until && VR_MainMenuAvailable( ))
+		VR_MainMenuSetOpen( true, true );
+
+	// fade the world down and back up; the main menu's scene stays lit
+	if( vrm.open && !vrm.main )
 		vrm.dim = Q_min( 1.0f, vrm.dim + dt / VR_MENU_DIM_TIME );
 	else vrm.dim = Q_max( 0.0f, vrm.dim - dt / VR_MENU_DIM_TIME );
 
@@ -744,7 +937,8 @@ void VR_MenuDraw( int vw, int vh )
 		VR_MenuWrapped( page->items[vrm.hover].help, VR_MENU_HELP_X, VR_MenuItemY( vrm.hover ) + ( VR_MENU_BOX_H - line ) / 2,
 			VR_MENU_HELP_W, 2, 192 );
 
-	VR_MenuText( "Trigger: select    Menu: resume", -1, VR_MENU_TITLE_X, VR_MENU_HINT_Y, 2, 128 );
+	VR_MenuText( vrm.main ? "Trigger: select    Menu: Half-Life's menu" : "Trigger: select    Menu: resume",
+		-1, VR_MENU_TITLE_X, VR_MENU_HINT_Y, 2, 128 );
 
 	// the pointer: a small cross like the HUD's crosshair
 	if( vrm.cursor_valid )
@@ -756,8 +950,12 @@ void VR_MenuDraw( int vw, int vh )
 
 void VR_MenuInfo( void )
 {
-	Con_Printf( "VR: pause menu %s%s, page %s, pointing at %s, cursor %s %.0f %.0f, dim %.2f%s\n",
-		vrm.open ? "open" : "closed", VR_MenuAvailable( ) ? "" : " (not available here)",
+	Con_Printf( "VR: main menu %s, scene %s%s%s\n",
+		VR_MainMenuOpen( ) ? "open" : VR_MainMenuAvailable( ) ? "closed" : "not available here",
+		vr_mainmenu_map.string, cl.background ? " (background map running)" : "",
+		vrm.gamemenu ? ", showing Half-Life's menu" : "" );
+	Con_Printf( "VR: %s menu %s%s, page %s, pointing at %s, cursor %s %.0f %.0f, dim %.2f%s\n",
+		vrm.main ? "main" : "pause", vrm.open ? "open" : "closed", ( vrm.main || VR_MenuAvailable( )) ? "" : " (not available here)",
 		vr_menu_pages[vrm.page].title,
 		vrm.hover >= 0 ? vr_menu_pages[vrm.page].items[vrm.hover].label : "nothing",
 		vrm.cursor_valid ? "on the panel at" : "off the panel, last", vrm.cursor_x, vrm.cursor_y, VR_MenuDim( ),
@@ -778,8 +976,10 @@ void VR_MenuInfo( void )
 void VR_MenuInit( void )
 {
 	Cvar_RegisterVariable( &vr_menu );
+	Cvar_RegisterVariable( &vr_mainmenu );
+	Cvar_RegisterVariable( &vr_mainmenu_map );
 	Cvar_RegisterVariable( &vr_debug_menupoint );
-	Cmd_AddCommand( "vr_pausemenu", VR_Menu_f, "open or close the VR pause menu" );
+	Cmd_AddCommand( "vr_pausemenu", VR_Menu_f, "open or close the VR pause menu (or the main menu on its scene)" );
 	Cmd_AddCommand( "vr_debug_menuclick", VR_DebugMenuClick_f, "developer: click the VR menu once, as if the right trigger was pulled" );
 }
 

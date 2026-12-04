@@ -3083,7 +3083,7 @@ qboolean VR_PausesGame( void )
 		return true;
 
 	// the VR pause menu pauses like Half-Life's own menu
-	return vr.initialized && cls.state == ca_active && VR_MenuOpen( );
+	return vr.initialized && cls.state == ca_active && VR_MenuOpen( ) && !VR_MainMenuOpen( );
 }
 
 /*
@@ -3464,6 +3464,9 @@ void VR_PollEvents( void )
 			break;
 		}
 	}
+
+	if( vr.running )
+		VR_MainMenuStart( );
 }
 
 /*
@@ -3812,7 +3815,7 @@ static void VR_PrintHitches( void )
 		Con_Printf( "VR:   at %7.1f s: %6.1f ms = wait %5.1f + eyes %5.1f + xrEndFrame %5.1f + game %6.1f  (%s%s, cls.state %d, %s)\n",
 			h->when, h->loop, h->wait, h->render, h->submit, rest,
 			h->transition >= 0 && h->transition < (int)ARRAYSIZE( transitions ) ? transitions[h->transition] : "?",
-			h->menu ? ", pause menu up" : "", h->state, h->map[0] ? h->map : "no map" );
+			h->menu ? ", VR menu up" : "", h->state, h->map[0] ? h->map : "no map" );
 	}
 }
 

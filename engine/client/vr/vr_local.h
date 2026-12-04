@@ -61,6 +61,7 @@ void VR_LoadMenuAssets( void );  // with the map, from VR_LoadModels
 void VR_MenuButton( void );      // the controller's menu button went down
 void VR_MenuUpdate( void );      // once a frame after the controllers are read, from VR_PreCreateMove
 qboolean VR_MenuOpen( void );
+void VR_MainMenuStart( void );   // loads the main menu's scene at Half-Life's menu, from VR_PollEvents while the session runs
 qboolean VR_MenuHoldsFire( void ); // the menu closed with the trigger still pulled
 float VR_MenuDim( void );        // how dark the world is behind the menu, 0..1
 const XrPosef *VR_MenuPose( void ); // the panel's center in the play space

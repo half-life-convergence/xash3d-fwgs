@@ -432,8 +432,9 @@ void V_RenderView( void )
 		eyes = VR_EYES_NONE;
 		{
 			// eyes first, so the renderer ends the frame in the desktop view's state;
-			// with a menu up the headset gets the desktop copy instead (VR_CopyDesktopToEyes)
-			if( viewnum == 0 && !FBitSet( rvp.flags, RF_ONLY_CLIENTDRAW ) && !UI_IsVisible( ))
+			// with a menu up the headset gets the desktop copy instead (VR_CopyDesktopToEyes),
+			// except for the VR main menu, which floats over its scene
+			if( viewnum == 0 && !FBitSet( rvp.flags, RF_ONLY_CLIENTDRAW ) && ( !UI_IsVisible( ) || VR_MainMenuOpen( )))
 				eyes = VR_RenderEyes( &rvp );
 
 			if( eyes == VR_EYES_MIRRORED )
@@ -608,6 +609,10 @@ void V_PostRender( void )
 		CL_DrawHUD( CL_CHANGELEVEL );
 		ref.dllFuncs.R_ShowTextures();
 		R_ShowTree();
+#if XASH_OPENXR
+		// the VR main menu draws itself over the mirror (VR_CopyDesktopToEyes)
+		if( !VR_MainMenuOpen( ))
+#endif
 		UI_UpdateMenu( host.realtime );
 		Con_DrawVersion();
 		Con_DrawConsole();
