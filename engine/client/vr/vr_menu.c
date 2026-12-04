@@ -312,7 +312,7 @@ static qboolean VR_MainMenuAvailable( void )
 	return vr_mainmenu.value && cls.state == ca_active && cl.background && !cls.demoplayback
 		&& cls.key_dest != key_console && !cls.disable_screen && !UI_CreditsActive( )
 		&& GameState->curstate == STATE_RUNFRAME && GameState->nextstate == STATE_RUNFRAME
-		&& !VR_MainMenuSettling( );
+		&& !VR_MainMenuSettling( ) && !VR_ShowingLoad( );
 }
 
 /*
@@ -335,8 +335,10 @@ qboolean VR_MainMenuOverWorld( void )
 {
 	// the eyes draw the scene while it settles too: the loading panel
 	// covers it, but the hold counts drawn frames and the menu's placement
-	// needs a fresh head pose
-	return ( vrm.open && vrm.main ) || VR_MainMenuSettling( );
+	// needs a fresh head pose. And while the eyes fade in after the panel,
+	// before the menu opens (VR_ShowingLoad), unless Half-Life's menu was chosen
+	return ( vrm.open && vrm.main ) || VR_MainMenuSettling( )
+		|| ( vr_mainmenu.value && cl.background && !vrm.gamemenu && VR_ShowingLoad( ));
 }
 
 qboolean VR_MenuOpen( void )
@@ -503,7 +505,7 @@ static void VR_MenuSetOpen( qboolean open, qboolean sound )
 
 	if( sound )
 		VR_MenuSound( open ? VR_SND_OPEN : VR_SND_CLOSE );
-	Con_Reportf( "VR: %s menu %s\n", vrm.main ? "main" : "pause", open ? "open" : "closed" );
+	Con_Reportf( "VR: %s menu %s at %.2f s\n", vrm.main ? "main" : "pause", open ? "open" : "closed", host.realtime );
 }
 
 static void VR_MainMenuSetOpen( qboolean open, qboolean sound )

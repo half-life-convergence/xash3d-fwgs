@@ -248,7 +248,8 @@ static struct
 	vec3_t   head_angles;
 
 	// loading panel: while the game loads, the headset gets only a
-	// world-locked quad with the loading screen on it, see VR_UpdateTransition
+	// world-locked quad with the loading screen on it, see VR_UpdateTransition.
+	// The pause menu draws into the same swapchain (see VR_CreatePanel)
 	XrSwapchain panel_swapchain;
 	XrSwapchainImageOpenGLKHR *panel_images;
 	uint32_t panel_num_images;
@@ -263,10 +264,7 @@ static struct
 	qboolean game_paused; // the session lost focus, the game is paused
 	uint32_t frames_panel; // frames submitted with the loading panel
 
-	// the pause menu's panel (vr_menu.c draws it), submitted over the eyes
-	XrSwapchain menu_swapchain;
-	XrSwapchainImageOpenGLKHR *menu_images;
-	uint32_t menu_num_images;
+	// the pause menu's panel (vr_menu.c draws it into panel_swapchain), submitted over the eyes
 	qboolean menu_drawn; // the menu's image holds this opening's menu
 
 	// the menu's laser beam in the world, this frame, see VR_DrawTransparent
@@ -369,7 +367,7 @@ static CVAR_DEFINE_AUTO( vr_debug_unfocused, "0", 0, "developer: act as if the h
 #define VR_TRANSITION_FADEOUT 4 // a level change is held back while the eyes fade to black
 
 #define VR_PANEL_WIDTH  1280 // loading panel image, 16:9 like most desktop windows
-#define VR_PANEL_HEIGHT 720
+#define VR_PANEL_HEIGHT VR_MENU_HEIGHT // 704: the menu shares its swapchain, see VR_CreatePanel
 #define VR_PANEL_METRES 1.6f // panel width in the room
 #define VR_PANEL_DISTANCE 2.0f // in front of the head
 #define VR_PANEL_TEXT 0.5f // LOADING image width, part of the panel's width
@@ -949,14 +947,17 @@ static void VR_DestroyQuadSwapchain( XrSwapchain *swapchain, XrSwapchainImageOpe
 
 static void VR_CreatePanel( void )
 {
-	VR_CreateQuadSwapchain( "loading panel", VR_PANEL_WIDTH, VR_PANEL_HEIGHT, &vr.panel_swapchain, &vr.panel_images, &vr.panel_num_images );
-	VR_CreateQuadSwapchain( "pause menu panel", VR_MENU_WIDTH, VR_MENU_HEIGHT, &vr.menu_swapchain, &vr.menu_images, &vr.menu_num_images );
+	// one swapchain for both quads, the loading panel and the menu (in its
+	// left VR_MENU_WIDTH columns; the same height, so the GL image's
+	// flipped origin can't shift it). With a swapchain each, SteamVR (which
+	// draws quad layers as overlays) kept showing the loading panel over
+	// the menu when the menu followed it, flickering between the two
+	VR_CreateQuadSwapchain( "panel", VR_PANEL_WIDTH, VR_PANEL_HEIGHT, &vr.panel_swapchain, &vr.panel_images, &vr.panel_num_images );
 }
 
 static void VR_DestroyPanel( void )
 {
 	VR_DestroyQuadSwapchain( &vr.panel_swapchain, &vr.panel_images, &vr.panel_num_images );
-	VR_DestroyQuadSwapchain( &vr.menu_swapchain, &vr.menu_images, &vr.menu_num_images );
 	vr.panel_valid = false;
 	vr.menu_drawn = false;
 }
@@ -1412,20 +1413,21 @@ static void VR_DrawMenuPanel( void )
 	qboolean scissor, srgb;
 	uint32_t index;
 
-	if( !VR_MenuOpen( ))
+	// the loading panel's image is in the same swapchain while it's up
+	if( !VR_MenuOpen( ) || vr.transition == VR_TRANSITION_LOADING || vr.transition == VR_TRANSITION_HOLD )
 	{
 		vr.menu_drawn = false;
 		return;
 	}
 
-	if( vr.menu_swapchain == XR_NULL_HANDLE || !vr.fbo || refState.width <= 0 || refState.height <= 0 )
+	if( vr.panel_swapchain == XR_NULL_HANDLE || !vr.fbo || refState.width <= 0 || refState.height <= 0 )
 		return;
 
-	if( XR_FAILED( pxrAcquireSwapchainImage( vr.menu_swapchain, &acquire, &index )))
+	if( XR_FAILED( pxrAcquireSwapchainImage( vr.panel_swapchain, &acquire, &index )))
 		return;
 
 	wait.timeout = XR_INFINITE_DURATION;
-	if( XR_FAILED( pxrWaitSwapchainImage( vr.menu_swapchain, &wait )))
+	if( XR_FAILED( pxrWaitSwapchainImage( vr.panel_swapchain, &wait )))
 		return;
 
 	vrgl.GetIntegerv( VR_GL_DRAW_FRAMEBUFFER_BINDING, &old_draw );
@@ -1438,7 +1440,7 @@ static void VR_DrawMenuPanel( void )
 	// the renderer's 2D mode maps window coordinates onto the viewport
 	ref.dllFuncs.R_Set2DMode( true );
 	vrgl.BindFramebuffer( VR_GL_FRAMEBUFFER, vr.fbo );
-	vrgl.FramebufferTexture2D( VR_GL_FRAMEBUFFER, VR_GL_COLOR_ATTACHMENT0, VR_GL_TEXTURE_2D, vr.menu_images[index].image, 0 );
+	vrgl.FramebufferTexture2D( VR_GL_FRAMEBUFFER, VR_GL_COLOR_ATTACHMENT0, VR_GL_TEXTURE_2D, vr.panel_images[index].image, 0 );
 
 	if( vrgl.CheckFramebufferStatus( VR_GL_FRAMEBUFFER ) == VR_GL_FRAMEBUFFER_COMPLETE )
 	{
@@ -1450,12 +1452,13 @@ static void VR_DrawMenuPanel( void )
 		VR_MenuDraw( VR_MENU_WIDTH, VR_MENU_HEIGHT );
 		vrgl.ColorMask( 1, 1, 1, 1 );
 		vr.menu_drawn = true;
+		vr.panel_valid = false; // drawn over: the next load draws the panel again
 	}
 
 	ref.dllFuncs.R_Set2DMode( false );
 	vrgl.BindFramebuffer( VR_GL_FRAMEBUFFER, vr.fbo );
 	vrgl.FramebufferTexture2D( VR_GL_FRAMEBUFFER, VR_GL_COLOR_ATTACHMENT0, VR_GL_TEXTURE_2D, 0, 0 );
-	pxrReleaseSwapchainImage( vr.menu_swapchain, &release );
+	pxrReleaseSwapchainImage( vr.panel_swapchain, &release );
 
 	vrgl.BindFramebuffer( VR_GL_DRAW_FRAMEBUFFER, old_draw );
 	vrgl.BindFramebuffer( VR_GL_READ_FRAMEBUFFER, old_read );
@@ -3010,6 +3013,19 @@ static qboolean VR_FadingOut( void )
 		&& vr_levelfade.value > 0.0f && cls.state == ca_active && !cl.background;
 }
 
+/*
+VR_ShowingLoad
+
+The loading panel is up, or the eyes are still fading in after it. The
+main menu waits for this to end: SteamVR draws quad layers as overlays,
+and a menu quad sent in the frame right after the panel's last one kept
+the panel's image on top of it (with the menu flickering through).
+*/
+qboolean VR_ShowingLoad( void )
+{
+	return vr.running && vr.transition != VR_TRANSITION_NONE && vr.transition != VR_TRANSITION_FADEOUT;
+}
+
 qboolean VR_HoldLevelChange( void )
 {
 	return vr.initialized && VR_FadingOut( );
@@ -3646,7 +3662,7 @@ static void VR_UpdateTransition( void )
 			&& ( !VR_MainMenuSettling( ) || now - vr.transition_time >= VR_HOLD_SETTLE_MAX ))
 		{
 			if( cl.background )
-				Con_Printf( "VR: menu scene shown after holding %.2f s, server time %.2f\n", now - vr.transition_time, cl.mtime[0] );
+				Con_Printf( "VR: menu scene shown after holding %.2f s, server time %.2f, at %.2f s\n", now - vr.transition_time, cl.mtime[0], host.realtime );
 			VR_SetTransition( VR_TRANSITION_FADEIN, now );
 			vr.load_fade = vr_loadfade.value > 0.0f ? 1.0f : 0.0f;
 		}
@@ -3740,7 +3756,7 @@ static void VR_SubmitFrame( void )
 			menu.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT; // premultiplied
 			menu.space = vr.space;
 			menu.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
-			menu.subImage.swapchain = vr.menu_swapchain;
+			menu.subImage.swapchain = vr.panel_swapchain; // left part, see VR_CreatePanel
 			menu.subImage.imageRect.extent.width = VR_MENU_WIDTH;
 			menu.subImage.imageRect.extent.height = VR_MENU_HEIGHT;
 			menu.pose = *VR_MenuPose( );
