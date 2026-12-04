@@ -22,8 +22,10 @@ VR_PausesGame) and the world dims behind it.
 
 It looks like Half-Life's weapon selection: everything is drawn additively
 in the HUD's orange, the buttons are translucent orange boxes like the
-weapon buckets, the one pointed at gets the HUD's selection frame, and the
-slot numbers beside them are the HUD's bucket sprites. The button labels
+weapon buckets, each with a HUD weapon icon that lights up (its _s
+picture) when pointed at, the pointed one gets the HUD's selection frame
+(snapping in) and the HUD's divider beside it, and its description scans
+out letter by letter like Half-Life's on-screen messages. The button labels
 are Half-Life's own menu buttons (gfx/shell/btns_main.bmp, normal, glow
 and pressed pictures for each), with the main menu's effects copied from
 mainui: the pointed button glows and the glow fades out after it, the
@@ -68,17 +70,18 @@ player stands (VR_MainMenuPlace), since spawn points are often cramped.
 // layout, in panel pixels (VR_MENU_WIDTH x VR_MENU_HEIGHT)
 #define VR_MENU_TITLE_X  64
 #define VR_MENU_TITLE_Y  40
-#define VR_MENU_SLOT_X   64  // the bucket number
-#define VR_MENU_SLOT_SIZE 40
-#define VR_MENU_BOX_X    120 // the button boxes, the size of the HUD's selection frame
-#define VR_MENU_BOX_W    340
+#define VR_MENU_BOX_X    64  // the button boxes, the HUD's selection frame's height
+#define VR_MENU_BOX_W    500
 #define VR_MENU_BOX_H    90
 #define VR_MENU_BOX_GAP  12
 #define VR_MENU_ITEMS_Y  136
 #define VR_MENU_TEXT_PAD 28  // label from the box's left edge
-#define VR_MENU_HELP_X   540 // the pointed item's description
-#define VR_MENU_HELP_W   420
-#define VR_MENU_HINT_Y   ( VR_MENU_HEIGHT - 56 )
+#define VR_MENU_ICON_W   204 // the weapon icon at the box's right end: the HUD's 340 x 90 at 0.6
+#define VR_MENU_ICON_H   54
+#define VR_MENU_ICON_PAD 16  // from the box's right edge
+#define VR_MENU_DIVIDER_X ( VR_MENU_BOX_X + VR_MENU_BOX_W + 20 ) // the HUD's divider beside the pointed box
+#define VR_MENU_HELP_X   ( VR_MENU_BOX_X + VR_MENU_BOX_W + 44 ) // the pointed item's description
+#define VR_MENU_HELP_W   ( VR_MENU_WIDTH - VR_MENU_HELP_X - 40 )
 
 #define VR_MENU_DIM       0.6f  // how dark the world gets behind the menu
 #define VR_MENU_DIM_TIME  0.15f // seconds the dimming takes
@@ -91,6 +94,9 @@ player stands (VR_MainMenuPlace), since spawn points are often cramped.
 #define VR_MENU_DECAY     0.512f  // seconds the glow takes to fade from a button left behind (mainui: 512 ms)
 #define VR_MENU_FADE_TIME 0.2f    // seconds a page fades in and a title flies up (mainui's TTT_PERIOD)
 #define VR_MENU_GLOW      176     // the glow picture's brightness under a pointed label (mainui: full, but on black)
+#define VR_MENU_HOVER_IN  0.12f   // seconds the selection frame takes to snap in and the icon to light up
+#define VR_MENU_FRAME_GROW 14.0f  // pixels the selection frame starts out bigger by
+#define VR_MENU_SCAN_RATE 110.0f  // letters a second the description scans out at
 #define VR_MAIN_SETTLE 1.5 // seconds of server time the menu scene runs behind the loading panel, so its NPCs reach their places (VR_MainMenuSettling)
 
 typedef enum
@@ -124,6 +130,17 @@ typedef enum
 #define VR_BTN_SAVEGAME 12
 #define VR_BTN_CANCEL   14
 
+// the HUD weapon icons in the boxes, rising through the weapon slots
+// like the boxes go down (vr_icon_defs)
+#define VR_ICON_NONE       -1
+#define VR_ICON_CROWBAR     0
+#define VR_ICON_GLOCK       1
+#define VR_ICON_MP5         2
+#define VR_ICON_GAUSS       3
+#define VR_ICON_GRENADE     4
+#define VR_ICON_RPG         5
+#define VR_ICON_COUNT       6
+
 #define VR_BTN_W      156 // pixels; each button has three 26 pixel rows: normal, glow, pressed
 #define VR_BTN_H      26
 #define VR_BTN_NORMAL 0
@@ -136,6 +153,7 @@ typedef struct
 	const char *help;
 	vr_menu_action_t action;
 	int button; // VR_BTN_*
+	int icon; // VR_ICON_*
 } vr_menu_item_t;
 
 typedef struct
@@ -147,41 +165,41 @@ typedef struct
 
 static const vr_menu_item_t vr_menu_main_items[] =
 {
-	{ "Resume game", "Back to the game.", VR_MA_RESUME, VR_BTN_RESUME },
-	{ "Save game", "Quick save: saves in the quick save slot and carries on.", VR_MA_QUICKSAVE, VR_BTN_SAVEGAME },
-	{ "Load game", "Go back to the last quick save.", VR_MA_QUICKLOAD, VR_BTN_LOADGAME },
-	{ "Game menu", "Half-Life's own menu: new game, saves and options.", VR_MA_GAMEMENU, VR_BTN_NONE },
-	{ "Quit", "Leave Half-Life.", VR_MA_QUIT, VR_BTN_QUIT },
+	{ "Resume game", "Back to the game.", VR_MA_RESUME, VR_BTN_RESUME, VR_ICON_CROWBAR },
+	{ "Save game", "Saves in the quick save slot and carries on.", VR_MA_QUICKSAVE, VR_BTN_SAVEGAME, VR_ICON_GLOCK },
+	{ "Load game", "Go back to the last quick save.", VR_MA_QUICKLOAD, VR_BTN_LOADGAME, VR_ICON_MP5 },
+	{ "Game menu", "Half-Life's menu: saves, new game, options.", VR_MA_GAMEMENU, VR_BTN_NONE, VR_ICON_GAUSS },
+	{ "Quit", "Leave Half-Life.", VR_MA_QUIT, VR_BTN_QUIT, VR_ICON_GRENADE },
 };
 
 static const vr_menu_item_t vr_menu_quit_items[] =
 {
-	{ "Quit", "Progress since the last save is lost.", VR_MA_QUIT_YES, VR_BTN_QUIT },
-	{ "Cancel", "Back to the menu.", VR_MA_QUIT_NO, VR_BTN_CANCEL },
+	{ "Quit", "Progress since the last save is lost.", VR_MA_QUIT_YES, VR_BTN_QUIT, VR_ICON_GRENADE },
+	{ "Cancel", "Back to the menu.", VR_MA_QUIT_NO, VR_BTN_CANCEL, VR_ICON_NONE },
 };
 
 // the main menu, over the background map
 static const vr_menu_item_t vr_menu_title_items[] =
 {
-	{ "New game", "Start Half-Life from the beginning.", VR_MA_NEWGAME, VR_BTN_NEWGAME },
-	{ "Hazard course", "Learn to move and fight in the HEV suit.", VR_MA_HAZARD, VR_BTN_HAZARD },
-	{ "Load game", "Carry on from the last quick save.", VR_MA_QUICKLOAD, VR_BTN_LOADGAME },
-	{ "Game menu", "Half-Life's own menu: saved games and options.", VR_MA_GAMEMENU, VR_BTN_NONE },
-	{ "Quit", "Leave Half-Life.", VR_MA_QUIT, VR_BTN_QUIT },
+	{ "New game", "Start Half-Life from the beginning.", VR_MA_NEWGAME, VR_BTN_NEWGAME, VR_ICON_CROWBAR },
+	{ "Hazard course", "Learn to move and fight in the HEV suit.", VR_MA_HAZARD, VR_BTN_HAZARD, VR_ICON_GLOCK },
+	{ "Load game", "Carry on from the last quick save.", VR_MA_QUICKLOAD, VR_BTN_LOADGAME, VR_ICON_MP5 },
+	{ "Game menu", "Half-Life's menu: saved games and options.", VR_MA_GAMEMENU, VR_BTN_NONE, VR_ICON_GAUSS },
+	{ "Quit", "Leave Half-Life.", VR_MA_QUIT, VR_BTN_QUIT, VR_ICON_GRENADE },
 };
 
 static const vr_menu_item_t vr_menu_skill_items[] =
 {
-	{ "Easy", "Enemies are weaker and do less damage.", VR_MA_SKILL_EASY, VR_BTN_EASY },
-	{ "Medium", "Half-Life as it was meant to be played.", VR_MA_SKILL_MEDIUM, VR_BTN_MEDIUM },
-	{ "Difficult", "Enemies are tougher and hit harder.", VR_MA_SKILL_HARD, VR_BTN_DIFFICULT },
-	{ "Cancel", "Back to the main menu.", VR_MA_BACK, VR_BTN_CANCEL },
+	{ "Easy", "Enemies are weaker and do less damage.", VR_MA_SKILL_EASY, VR_BTN_EASY, VR_ICON_CROWBAR },
+	{ "Medium", "Half-Life as it was meant to be played.", VR_MA_SKILL_MEDIUM, VR_BTN_MEDIUM, VR_ICON_GLOCK },
+	{ "Difficult", "Enemies are tougher and hit harder.", VR_MA_SKILL_HARD, VR_BTN_DIFFICULT, VR_ICON_RPG },
+	{ "Cancel", "Back to the main menu.", VR_MA_BACK, VR_BTN_CANCEL, VR_ICON_NONE },
 };
 
 static const vr_menu_item_t vr_menu_mainquit_items[] =
 {
-	{ "Quit", "Close Half-Life.", VR_MA_QUIT_YES, VR_BTN_QUIT },
-	{ "Cancel", "Back to the main menu.", VR_MA_BACK, VR_BTN_CANCEL },
+	{ "Quit", "Close Half-Life.", VR_MA_QUIT_YES, VR_BTN_QUIT, VR_ICON_GRENADE },
+	{ "Cancel", "Back to the main menu.", VR_MA_BACK, VR_BTN_CANCEL, VR_ICON_NONE },
 };
 
 #define VR_PAGE_MAIN     0
@@ -220,13 +238,27 @@ static const vr_menu_pic_def_t vr_selection_defs[] =
 	{ "sprites/640hud3.spr", 0, 180, 170, 45 },
 };
 
-static const vr_menu_pic_def_t vr_bucket_defs[5][2] =
+static const vr_menu_pic_def_t vr_divider_defs[] =
 {
-	{ { "sprites/1280/hud_bucket1.spr", 0, 0, 40, 40 }, { "sprites/640hud7.spr", 168, 72, 20, 20 } },
-	{ { "sprites/1280/hud_bucket2.spr", 0, 0, 40, 40 }, { "sprites/640hud7.spr", 188, 72, 20, 20 } },
-	{ { "sprites/1280/hud_bucket3.spr", 0, 0, 40, 40 }, { "sprites/640hud7.spr", 208, 72, 20, 20 } },
-	{ { "sprites/1280/hud_bucket4.spr", 0, 0, 40, 40 }, { "sprites/640hud7.spr", 168, 92, 20, 20 } },
-	{ { "sprites/1280/hud_bucket5.spr", 0, 0, 40, 40 }, { "sprites/640hud7.spr", 188, 92, 20, 20 } },
+	{ "sprites/1280/hud_divider.spr", 0, 0, 4, 80 },
+	{ "sprites/640hud7.spr", 240, 0, 2, 40 },
+};
+
+// [icon][0 = weapon, 1 = weapon_s (lit)][1280, 640], from sprites/weapon_*.txt
+static const vr_menu_pic_def_t vr_icon_defs[VR_ICON_COUNT][2][2] =
+{
+	{ { { "sprites/1280/weapon_crowbar_weapon.spr", 0, 0, 340, 90 }, { "sprites/640hud1.spr", 0, 0, 170, 45 } },
+	  { { "sprites/1280/weapon_crowbar_weapon_s.spr", 0, 0, 340, 90 }, { "sprites/640hud4.spr", 0, 0, 170, 45 } } },
+	{ { { "sprites/1280/weapon_9mmhandgun_weapon.spr", 0, 0, 340, 90 }, { "sprites/640hud1.spr", 0, 45, 170, 45 } },
+	  { { "sprites/1280/weapon_9mmhandgun_weapon_s.spr", 0, 0, 340, 90 }, { "sprites/640hud4.spr", 0, 45, 170, 45 } } },
+	{ { { "sprites/1280/weapon_9mmar_weapon.spr", 0, 0, 340, 90 }, { "sprites/640hud1.spr", 0, 135, 170, 45 } },
+	  { { "sprites/1280/weapon_9mmar_weapon_s.spr", 0, 0, 340, 90 }, { "sprites/640hud4.spr", 0, 135, 170, 45 } } },
+	{ { { "sprites/1280/weapon_gauss_weapon.spr", 0, 0, 340, 90 }, { "sprites/640hud2.spr", 0, 90, 170, 45 } },
+	  { { "sprites/1280/weapon_gauss_weapon_s.spr", 0, 0, 340, 90 }, { "sprites/640hud5.spr", 0, 90, 170, 45 } } },
+	{ { { "sprites/1280/weapon_handgrenade_weapon.spr", 0, 0, 340, 90 }, { "sprites/640hud3.spr", 0, 0, 170, 45 } },
+	  { { "sprites/1280/weapon_handgrenade_weapon_s.spr", 0, 0, 340, 90 }, { "sprites/640hud6.spr", 0, 0, 170, 45 } } },
+	{ { { "sprites/1280/weapon_rpg_weapon.spr", 0, 0, 340, 90 }, { "sprites/640hud2.spr", 0, 45, 170, 45 } },
+	  { { "sprites/1280/weapon_rpg_weapon_s.spr", 0, 0, 340, 90 }, { "sprites/640hud5.spr", 0, 45, 170, 45 } } },
 };
 
 // Half-Life's main menu sounds (mainui's uiSounds: in, out, launch, glow)
@@ -281,7 +313,9 @@ static struct
 	double   dim_time; // last update
 
 	vr_menu_pic_t selection;
-	vr_menu_pic_t buckets[5];
+	vr_menu_pic_t divider;
+	vr_menu_pic_t icons[VR_ICON_COUNT][2];
+	double   hover_time; // the pointer reached vrm.hover: the frame snaps in, the description scans out
 	int      buttons_tex; // btns_main.bmp, 0 = not found (labels in the HUD font)
 	int      buttons_w, buttons_h; // its size in pixels
 	int      buttons_count;
@@ -322,8 +356,12 @@ void VR_LoadMenuAssets( void )
 	int i;
 
 	VR_LoadMenuPic( &vrm.selection, vr_selection_defs, ARRAYSIZE( vr_selection_defs ));
-	for( i = 0; i < 5; i++ )
-		VR_LoadMenuPic( &vrm.buckets[i], vr_bucket_defs[i], 2 );
+	VR_LoadMenuPic( &vrm.divider, vr_divider_defs, ARRAYSIZE( vr_divider_defs ));
+	for( i = 0; i < VR_ICON_COUNT; i++ )
+	{
+		VR_LoadMenuPic( &vrm.icons[i][0], vr_icon_defs[i][0], 2 );
+		VR_LoadMenuPic( &vrm.icons[i][1], vr_icon_defs[i][1], 2 );
+	}
 
 	// Half-Life's menu buttons, one picture of 156 x 78 pixel rows; loaded
 	// by name, so after the first map this only finds the texture again
@@ -858,8 +896,7 @@ static int VR_MenuHitItem( float x, float y )
 	const vr_menu_page_t *page = &vr_menu_pages[vrm.page];
 	int i;
 
-	// the slot number counts as part of its button
-	if( x < VR_MENU_SLOT_X || x >= VR_MENU_BOX_X + VR_MENU_BOX_W )
+	if( x < VR_MENU_BOX_X || x >= VR_MENU_BOX_X + VR_MENU_BOX_W )
 		return -1;
 
 	for( i = 0; i < page->count; i++ )
@@ -1017,6 +1054,7 @@ void VR_MenuUpdate( void )
 			if( vrm.hover >= 0 && vrm.hover < VR_MENU_MAX_ITEMS )
 				vrm.unfocus_time[vrm.hover] = now;
 			vrm.hover = hover;
+			vrm.hover_time = now;
 			if( hover >= 0 )
 			{
 				VR_MenuSound( VR_SND_MOVE );
@@ -1066,6 +1104,34 @@ static void VR_MenuFill( float x, float y, float w, float h, int a )
 	ref.dllFuncs.FillRGBA( kRenderTransAdd, vrm.ox + x * vrm.sx, vrm.oy + y * vrm.sy, w * vrm.sx, h * vrm.sy, VR_MENU_R, VR_MENU_G, VR_MENU_B, (int)( a * vrm.fade ));
 }
 
+/*
+VR_MenuPicPart
+
+Columns u0..u1 (0..1 of its width) of a picture, stretched onto x y w h.
+*/
+static void VR_MenuPicPart( const vr_menu_pic_t *pic, float u0, float u1, float x, float y, float w, float h, int brightness )
+{
+	int tex, fw = 0, fh = 0;
+	float left, right;
+
+	if( !pic->sprite || brightness <= 0 || !( tex = R_GetSpriteTexture( pic->sprite, 0 )))
+		return;
+
+	brightness = bound( 0, (int)( brightness * vrm.fade ), 255 );
+
+	R_GetSpriteParms( &fw, &fh, NULL, 0, pic->sprite );
+	if( fw <= 0 || fh <= 0 )
+		return;
+
+	left = pic->x + pic->w * u0;
+	right = pic->x + pic->w * u1;
+	ref.dllFuncs.GL_SetRenderMode( kRenderTransAdd );
+	ref.dllFuncs.Color4ub( VR_MENU_R * brightness / 255, VR_MENU_G * brightness / 255, VR_MENU_B * brightness / 255, 255 );
+	ref.dllFuncs.R_DrawStretchPic( vrm.ox + x * vrm.sx, vrm.oy + y * vrm.sy, w * vrm.sx, h * vrm.sy,
+		left / fw, (float)pic->y / fh, right / fw, (float)( pic->y + pic->h ) / fh, tex );
+}
+
+// a whole HUD picture, tinted with the HUD colour like the game's SPR_Set
 static void VR_MenuPic( const vr_menu_pic_t *pic, float x, float y, float w, float h, int brightness )
 {
 	int tex, fw = 0, fh = 0;
@@ -1149,12 +1215,16 @@ static void VR_MenuText( const char *s, int len, float x, float y, int scale, in
 	}
 }
 
-// word-wrapped into maxw pixels
-static void VR_MenuWrapped( const char *s, float x, float y, int maxw, int scale, int brightness )
+// word-wrapped into maxw pixels; only the first shown letters, the
+// newest few brighter, like Half-Life's scanning-out messages
+// (shown < 0: all of it)
+#define VR_MENU_SCAN_TAIL 3
+
+static void VR_MenuWrapped( const char *s, float x, float y, int maxw, int scale, int brightness, int shown )
 {
 	int line = VR_MenuLineHeight( scale ) + 4 * scale;
 
-	while( *s )
+	while( *s && shown != 0 )
 	{
 		int len = 0, fit = 0;
 
@@ -1173,7 +1243,20 @@ static void VR_MenuWrapped( const char *s, float x, float y, int maxw, int scale
 		if( !fit )
 			fit = len;
 
+		if( shown >= 0 && shown < fit )
+		{
+			// the line being scanned out: the letters so far, and the
+			// newest ones once more on top (additive: brighter)
+			int tail = Q_max( 0, shown - VR_MENU_SCAN_TAIL );
+
+			VR_MenuText( s, shown, x, y, scale, brightness );
+			VR_MenuText( s + tail, shown - tail, x + VR_MenuTextWidth( s, tail, scale ), y, scale, 255 - brightness / 2 );
+			return;
+		}
+
 		VR_MenuText( s, fit, x, y, scale, brightness );
+		if( shown > 0 )
+			shown = Q_max( 0, shown - len );
 		y += line;
 		s += len;
 	}
@@ -1323,6 +1406,7 @@ void VR_MenuDraw( int vw, int vh )
 	const vr_menu_page_t *page = &vr_menu_pages[vrm.page];
 	int i, line = VR_MenuLineHeight( 2 );
 	double now = Platform_DoubleTime( );
+	float hover_in = bound( 0.0f, (float)(( now - vrm.hover_time ) / VR_MENU_HOVER_IN ), 1.0f );
 
 	if( vw <= 0 || vh <= 0 )
 		return;
@@ -1348,28 +1432,47 @@ void VR_MenuDraw( int vw, int vh )
 		const vr_menu_item_t *item = &page->items[i];
 		qboolean hover = i == vrm.hover;
 		int y = VR_MenuItemY( i );
+		// how lit the box is: snapping in when pointed at, the glow's
+		// fade-out after the pointer left
+		float lit = hover ? hover_in : VR_MenuDecay( i, now ) / 255.0f;
 
-		// the slot number, like the weapon buckets' top row
-		if( i < 5 )
-			VR_MenuPic( &vrm.buckets[i], VR_MENU_SLOT_X, y + ( VR_MENU_BOX_H - VR_MENU_SLOT_SIZE ) / 2,
-				VR_MENU_SLOT_SIZE, VR_MENU_SLOT_SIZE, hover ? 255 : 192 );
+		// the box: a weapon bucket's translucent fill (dimmer than the
+		// label's glow, which would wash out over it)
+		VR_MenuFill( VR_MENU_BOX_X, y, VR_MENU_BOX_W, VR_MENU_BOX_H, 40 + (int)( 16 * lit ));
 
-		// the box: a weapon bucket's translucent fill, the selected
-		// weapon's frame around the one pointed at
-		// (dimmer than the label's glow, which would wash out over it)
-		VR_MenuFill( VR_MENU_BOX_X, y, VR_MENU_BOX_W, VR_MENU_BOX_H, hover ? 56 : 40 );
+		// the weapon icon at its right end, the lit one fading in over the
+		// plain one and sliding a little towards the label
+		if( item->icon >= 0 && item->icon < VR_ICON_COUNT )
+		{
+			float ix = VR_MENU_BOX_X + VR_MENU_BOX_W - VR_MENU_ICON_PAD - VR_MENU_ICON_W - 6.0f * lit;
+			float iy = y + ( VR_MENU_BOX_H - VR_MENU_ICON_H ) * 0.5f;
+
+			VR_MenuPic( &vrm.icons[item->icon][0], ix, iy, VR_MENU_ICON_W, VR_MENU_ICON_H, (int)( 150 * ( 1.0f - lit )));
+			VR_MenuPic( &vrm.icons[item->icon][1], ix, iy, VR_MENU_ICON_W, VR_MENU_ICON_H, (int)( 255 * lit ));
+		}
+
+		// the selected weapon's frame: its left and right halves (the
+		// corner brackets) at the box's ends, starting out a little bigger
 		if( hover )
-			VR_MenuPic( &vrm.selection, VR_MENU_BOX_X, y, VR_MENU_BOX_W, VR_MENU_BOX_H, 255 );
+		{
+			float grow = VR_MENU_FRAME_GROW * ( 1.0f - hover_in ) * ( 1.0f - hover_in );
+			float half = VR_MENU_BOX_H * 340.0f / 90.0f * 0.5f; // the frame's own aspect
+			float fy = y - grow, fh = VR_MENU_BOX_H + 2.0f * grow;
+			int b = (int)( 255 * hover_in );
+
+			VR_MenuPicPart( &vrm.selection, 0.0f, 0.5f, VR_MENU_BOX_X - grow, fy, half, fh, b );
+			VR_MenuPicPart( &vrm.selection, 0.5f, 1.0f, VR_MENU_BOX_X + VR_MENU_BOX_W + grow - half, fy, half, fh, b );
+
+			// the HUD's divider between the box and its description
+			VR_MenuPic( &vrm.divider, VR_MENU_DIVIDER_X, y + ( VR_MENU_BOX_H - 80 ) * 0.5f, 4, 80, b );
+		}
 
 		VR_MenuLabel( item, i, VR_MENU_BOX_X + VR_MENU_TEXT_PAD, y + VR_MENU_BOX_H * 0.5f, now );
 	}
 
 	if( vrm.hover >= 0 )
 		VR_MenuWrapped( page->items[vrm.hover].help, VR_MENU_HELP_X, VR_MenuItemY( vrm.hover ) + ( VR_MENU_BOX_H - line ) / 2,
-			VR_MENU_HELP_W, 2, 192 );
-
-	VR_MenuText( vrm.main ? "Trigger: select    Menu: Half-Life's menu" : "Trigger: select    Menu: resume",
-		-1, VR_MENU_TITLE_X, VR_MENU_HINT_Y, 2, 128 );
+			VR_MENU_HELP_W, 2, 192, (int)(( now - vrm.hover_time ) * VR_MENU_SCAN_RATE ) + 1 );
 
 	// the pointer: a small cross like the HUD's crosshair, never faded
 	vrm.fade = 1.0f;
@@ -1405,9 +1508,10 @@ void VR_MenuInfo( void )
 				+ ( vrm.beam_end.z - vrm.beam_start.z ) * ( vrm.beam_end.z - vrm.beam_start.z )),
 			vrm.beam_hit ? "ends on the panel" : "misses the panel" );
 	else Con_Printf( "VR: no laser beam\n" );
-	Con_Printf( "VR: menu art: selection frame %s, slot numbers %s, buttons %s (%d)\n",
+	Con_Printf( "VR: menu art: selection frame %s, divider %s, icons %s, buttons %s (%d)\n",
 		vrm.selection.sprite ? vrm.selection.sprite->name : "missing",
-		vrm.buckets[0].sprite ? vrm.buckets[0].sprite->name : "missing",
+		vrm.divider.sprite ? vrm.divider.sprite->name : "missing",
+		vrm.icons[0][1].sprite ? vrm.icons[0][1].sprite->name : "missing",
 		vrm.buttons_tex ? VR_MENU_BUTTONS_PIC : "missing, labels in the HUD font", vrm.buttons_count );
 	if( vrm.open )
 		Con_Printf( "VR: menu effects: page fade %.2f, pressed %s, title %s\n",

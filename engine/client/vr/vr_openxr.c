@@ -947,9 +947,9 @@ static void VR_DestroyQuadSwapchain( XrSwapchain *swapchain, XrSwapchainImageOpe
 
 static void VR_CreatePanel( void )
 {
-	// one swapchain for both quads, the loading panel and the menu (in its
-	// left VR_MENU_WIDTH columns; the same height, so the GL image's
-	// flipped origin can't shift it). With a swapchain each, SteamVR (which
+	// one swapchain for both quads, the loading panel and the menu (the
+	// same size, VR_MENU_WIDTH x VR_MENU_HEIGHT, so the GL image's flipped
+	// origin can't shift it). With a swapchain each, SteamVR (which
 	// draws quad layers as overlays) kept showing the loading panel over
 	// the menu when the menu followed it, flickering between the two
 	VR_CreateQuadSwapchain( "panel", VR_PANEL_WIDTH, VR_PANEL_HEIGHT, &vr.panel_swapchain, &vr.panel_images, &vr.panel_num_images );
@@ -3756,7 +3756,7 @@ static void VR_SubmitFrame( void )
 			menu.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT; // premultiplied
 			menu.space = vr.space;
 			menu.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
-			menu.subImage.swapchain = vr.panel_swapchain; // left part, see VR_CreatePanel
+			menu.subImage.swapchain = vr.panel_swapchain; // shared, see VR_CreatePanel
 			menu.subImage.imageRect.extent.width = VR_MENU_WIDTH;
 			menu.subImage.imageRect.extent.height = VR_MENU_HEIGHT;
 			menu.pose = *VR_MenuPose( );

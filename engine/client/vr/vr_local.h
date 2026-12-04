@@ -52,9 +52,9 @@ qboolean VR_ShowingLoad( void ); // the loading panel is up or the eyes are fadi
 void VR_PoseForward( float distance, float drop, XrPosef *out ); // the same, along the play space's forward (where the body faces in the game) instead of the head's
 
 // vr_menu.c: the pause menu, a panel in the room (its own quad layer)
-#define VR_MENU_WIDTH    1024 // panel image, pixels
+#define VR_MENU_WIDTH    1280 // panel image, pixels: all of the panel swapchain (vr_openxr.c's VR_PANEL_WIDTH)
 #define VR_MENU_HEIGHT   704
-#define VR_MENU_METRES   1.2f // panel width in the room
+#define VR_MENU_METRES   1.8f // panel width in the room
 #define VR_MENU_DISTANCE 1.3f // from the head when it opens
 #define VR_MENU_DROP     0.15f // below eye height
 #define VR_MENU_BACKDROP 0.5f // panel alpha behind the drawing (premultiplied: darkens the world behind it)
