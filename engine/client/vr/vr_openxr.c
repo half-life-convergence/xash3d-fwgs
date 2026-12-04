@@ -1404,6 +1404,21 @@ additively on top with alpha writes off, so in the premultiplied quad
 the backdrop darkens the world behind the panel and the orange adds light
 to it, like the HUD on the desktop.
 */
+static qboolean vr_menu_panel_pass; // VR_DrawMenuPanel is drawing into the panel's swapchain
+
+/*
+VR_MenuWriteAlpha
+
+The panel is drawn with alpha writes off (the backdrop's alpha stays);
+an opaque picture (a save's) turns them on, so the world doesn't show
+through it in the quad. The desktop window has no alpha to keep.
+*/
+void VR_MenuWriteAlpha( qboolean on )
+{
+	if( vr_menu_panel_pass )
+		vrgl.ColorMask( 1, 1, 1, on ? 1 : 0 );
+}
+
 static void VR_DrawMenuPanel( void )
 {
 	XrSwapchainImageAcquireInfo acquire = { XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO };
@@ -1449,7 +1464,9 @@ static void VR_DrawMenuPanel( void )
 		vrgl.Clear( VR_GL_COLOR_BUFFER_BIT );
 		vrgl.Disable( VR_GL_ALPHA_TEST );
 		vrgl.ColorMask( 1, 1, 1, 0 );
+		vr_menu_panel_pass = true;
 		VR_MenuDraw( VR_MENU_WIDTH, VR_MENU_HEIGHT );
+		vr_menu_panel_pass = false;
 		vrgl.ColorMask( 1, 1, 1, 1 );
 		vr.menu_drawn = true;
 		vr.panel_valid = false; // drawn over: the next load draws the panel again

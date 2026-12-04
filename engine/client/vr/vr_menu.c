@@ -67,6 +67,7 @@ player stands (VR_MainMenuPlace), since spawn points are often cramped.
 #include "const.h" // kRenderTransAdd
 #include "platform/platform.h" // Platform_DoubleTime
 #include "server.h" // sv, svs: placing the player on the background map
+#include <time.h> // the save list's dates
 
 // Half-Life's HUD colors (hud.h in the client: RGB_YELLOWISH, RGB_REDISH)
 #define VR_MENU_R 255
@@ -91,6 +92,11 @@ player stands (VR_MainMenuPlace), since spawn points are often cramped.
 #define VR_MENU_VALUE_W  230 // an option's value with its arrows, at the row's right end
 #define VR_MENU_ARROW_HIT 64 // pixels of the value area at each end that click its arrow
 #define VR_MENU_STACK    4   // how deep pages nest
+#define VR_MENU_MAX_ITEMS 10 // items on a page
+#define VR_MENU_SAVE_ROWS 8  // saves listed on the save and load pages (with New save or Cancel, nine rows fit)
+#define VR_MENU_SHOT_W   480 // the pointed save's picture (the engine's 356 x 200 save shot), right of the list
+#define VR_MENU_SHOT_H   270
+#define VR_MENU_DATE_W   120 // a save row's date at its right end ("05 Dec", or the time for today's saves)
 
 #define VR_MENU_DIM       0.6f  // how dark the world gets behind the menu
 #define VR_MENU_DIM_TIME  0.15f // seconds the dimming takes
@@ -111,8 +117,6 @@ player stands (VR_MainMenuPlace), since spawn points are often cramped.
 typedef enum
 {
 	VR_MA_RESUME = 0,
-	VR_MA_QUICKSAVE,
-	VR_MA_QUICKLOAD,
 	VR_MA_PAGE, // to the item's page (a level deeper)
 	VR_MA_OPTION, // steps the item's setting
 	VR_MA_QUIT,
@@ -122,6 +126,10 @@ typedef enum
 	VR_MA_SKILL_MEDIUM,
 	VR_MA_SKILL_HARD,
 	VR_MA_BACK, // a level up (Cancel, Done)
+	VR_MA_LOAD, // loads the item's save (vr_saves)
+	VR_MA_SAVE, // saves into the item's slot, asking first if it's taken
+	VR_MA_SAVE_YES, // overwrites the slot picked on the save page
+	VR_MA_NONE, // not clickable (No saved games)
 } vr_menu_action_t;
 
 // Half-Life's menu buttons, rows of gfx/shell/btns_main.bmp (mainui's
@@ -195,6 +203,9 @@ typedef struct
 #define VR_PAGE_AUDIO    7
 #define VR_PAGE_VIDEO    8
 #define VR_PAGE_GAME     9
+#define VR_PAGE_LOAD     10
+#define VR_PAGE_SAVE     11
+#define VR_PAGE_OVERWRITE 12
 
 /*
 vr_menu_options
@@ -248,8 +259,8 @@ static const vr_menu_option_t vr_opt_autocrouch = VR_OPT_ONOFF( "vr_autocrouch" 
 static const vr_menu_item_t vr_menu_main_items[] =
 {
 	{ "Resume game", "Back to the game.", VR_MA_RESUME, VR_BTN_RESUME },
-	{ "Save game", "Saves in the quick save slot and carries on.", VR_MA_QUICKSAVE, VR_BTN_SAVEGAME },
-	{ "Load game", "Go back to the last quick save.", VR_MA_QUICKLOAD, VR_BTN_LOADGAME },
+	{ "Save game", "Save into a new slot or over an old save.", VR_MA_PAGE, VR_BTN_SAVEGAME, VR_PAGE_SAVE },
+	{ "Load game", "Go back to a saved game.", VR_MA_PAGE, VR_BTN_LOADGAME, VR_PAGE_LOAD },
 	{ "Configuration", "Controls, audio, video and game options.", VR_MA_PAGE, VR_BTN_CONFIG, VR_PAGE_CONFIG },
 	{ "Quit", "Leave Half-Life.", VR_MA_QUIT, VR_BTN_QUIT },
 };
@@ -265,7 +276,7 @@ static const vr_menu_item_t vr_menu_title_items[] =
 {
 	{ "New game", "Start Half-Life from the beginning.", VR_MA_PAGE, VR_BTN_NEWGAME, VR_PAGE_SKILL },
 	{ "Hazard course", "Learn to move and fight in the HEV suit.", VR_MA_HAZARD, VR_BTN_HAZARD },
-	{ "Load game", "Carry on from the last quick save.", VR_MA_QUICKLOAD, VR_BTN_LOADGAME },
+	{ "Load game", "Carry on from a saved game.", VR_MA_PAGE, VR_BTN_LOADGAME, VR_PAGE_LOAD },
 	{ "Configuration", "Controls, audio, video and game options.", VR_MA_PAGE, VR_BTN_CONFIG, VR_PAGE_CONFIG },
 	{ "Quit", "Leave Half-Life.", VR_MA_QUIT, VR_BTN_QUIT },
 };
@@ -334,7 +345,32 @@ static const vr_menu_item_t vr_menu_game_items[] =
 	{ "Done", "Back to Configuration.", VR_MA_BACK, VR_BTN_DONE },
 };
 
-static const vr_menu_page_t vr_menu_pages[] =
+static const vr_menu_item_t vr_menu_overwrite_items[] =
+{
+	{ "Save", "The old save is replaced.", VR_MA_SAVE_YES, VR_BTN_SAVEGAME },
+	{ "Cancel", "Back to the saves.", VR_MA_BACK, VR_BTN_CANCEL },
+};
+
+/*
+The save and load pages list the saves on disk, newest first, read when
+the page opens (VR_MenuListSaves): their items and texts live here.
+*/
+typedef struct
+{
+	vr_menu_item_t items[VR_MENU_MAX_ITEMS];
+	char label[VR_MENU_MAX_ITEMS][64];
+	char help[VR_MENU_MAX_ITEMS][128];
+	char name[VR_MENU_MAX_ITEMS][CS_SIZE]; // the file's name for save and load ("new" = a new slot)
+	int shot[VR_MENU_MAX_ITEMS]; // its picture (save/NAME.bmp), 0 = none
+	char date[VR_MENU_MAX_ITEMS][16]; // short, at the row's right end
+} vr_menu_savelist_t;
+
+static vr_menu_savelist_t vr_load_list, vr_save_list;
+static char vr_save_chosen[CS_SIZE]; // the taken slot the overwrite page asks about
+static int vr_save_chosen_shot; // and its picture
+static void VR_MenuListSaves( int pageno );
+
+static vr_menu_page_t vr_menu_pages[] =
 {
 	{ "Paused", vr_menu_main_items, ARRAYSIZE( vr_menu_main_items ) },
 	{ "Quit Half-Life?", vr_menu_quit_items, ARRAYSIZE( vr_menu_quit_items ) },
@@ -346,6 +382,9 @@ static const vr_menu_page_t vr_menu_pages[] =
 	{ "Audio", vr_menu_audio_items, ARRAYSIZE( vr_menu_audio_items ), true },
 	{ "Video", vr_menu_video_items, ARRAYSIZE( vr_menu_video_items ), true },
 	{ "Game options", vr_menu_game_items, ARRAYSIZE( vr_menu_game_items ), true },
+	{ "Load game", vr_load_list.items, 0, true }, // counts set by VR_MenuListSaves
+	{ "Save game", vr_save_list.items, 0, true },
+	{ "Overwrite this save?", vr_menu_overwrite_items, ARRAYSIZE( vr_menu_overwrite_items ) },
 };
 
 // a rectangle of a sprite's first frame, in the sprite's pixels
@@ -400,7 +439,6 @@ static const char *const vr_arrow_pics[2][3] =
 };
 
 #define VR_MENU_BUTTONS_PIC "gfx/shell/btns_main.bmp"
-#define VR_MENU_MAX_ITEMS 10
 
 static CVAR_DEFINE_AUTO( vr_menu, "1", FCVAR_ARCHIVE, "the controller's menu button opens the VR pause menu in a game; 0 = Half-Life's 2D menu" );
 static CVAR_DEFINE_AUTO( vr_mainmenu, "1", FCVAR_ARCHIVE, "in VR, the main menu is a panel over a 3D scene (vr_mainmenu_scene) instead of Half-Life's 2D menu" );
@@ -500,6 +538,10 @@ void VR_LoadMenuAssets( void )
 	VR_LoadMenuPic( &vrm.selection, vr_selection_defs, ARRAYSIZE( vr_selection_defs ));
 	VR_LoadMenuPic( &vrm.divider, vr_divider_defs, ARRAYSIZE( vr_divider_defs ));
 	VR_LoadMenuPic( &vrm.scanlines, vr_scanline_defs, ARRAYSIZE( vr_scanline_defs ));
+
+	// the newest saves' names, so the save and load pages open without
+	// reading them (VR_MenuListSaves)
+	VR_MenuListSaves( -1 );
 
 	// Half-Life's menu buttons, one picture of 156 x 78 pixel rows; loaded
 	// by name, so after the first map this only finds the texture again
@@ -1170,6 +1212,268 @@ static qboolean VR_OptionStep( const vr_menu_option_t *opt, int dir )
 	return true;
 }
 
+static int VR_MenuTextWidth( const char *s, int len, int scale );
+
+typedef struct
+{
+	const char *path;
+	int time;
+} vr_menu_savefile_t;
+
+static int VR_CompareSaves( const void *a, const void *b )
+{
+	const vr_menu_savefile_t *sa = a, *sb = b;
+	return sb->time - sa->time; // newest first
+}
+
+static void VR_MenuAddSave( vr_menu_page_t *page, vr_menu_savelist_t *list, const char *label, const char *help,
+	vr_menu_action_t action, int button, const char *name )
+{
+	int i = page->count++;
+	vr_menu_item_t *item = &list->items[i];
+
+	Q_strncpy( list->label[i], label, sizeof( list->label[i] ));
+	Q_strncpy( list->help[i], help, sizeof( list->help[i] ));
+	Q_strncpy( list->name[i], name ? name : "", sizeof( list->name[i] ));
+	list->shot[i] = 0;
+	list->date[i][0] = '\0';
+	memset( item, 0, sizeof( *item ));
+	item->label = list->label[i];
+	item->help = list->help[i];
+	item->action = action;
+	item->button = button;
+}
+
+/*
+VR_MenuSaveTitle
+
+A save's comment (SV_GetSaveComment: "[quick]#C1A1TITLE", or the map's
+own description) as the row reads: the chapter's name from titles.txt in
+title case, cut to fit the row. *type gets "quick" or "autosave".
+*/
+static void VR_MenuSaveTitle( const char *comment, char *out, size_t size, char *type, size_t typesize )
+{
+	char title[CS_SIZE];
+	const char *p = comment;
+	int i, len;
+	qboolean start = true;
+
+	type[0] = '\0';
+	if( *p == '[' && Q_strchr( p, ']' ))
+	{
+		const char *end = Q_strchr( p, ']' );
+
+		Q_strncpy( type, p + 1, Q_min( typesize, (size_t)( end - p )));
+		p = end + 1;
+	}
+	Q_strncpy( title, p, sizeof( title ));
+
+	if( title[0] == '#' )
+	{
+		client_textmessage_t *msg;
+
+		// the engine pads the map names: the token ends at the first space
+		for( i = 0; title[i]; i++ )
+			if( title[i] == ' ' ) title[i] = '\0';
+		msg = CL_TextMessageGet( title + 1 );
+		if( msg && msg->pMessage )
+			Q_strncpy( title, msg->pMessage, sizeof( title ));
+	}
+
+	// whitespace off the ends (titles.txt's lines end in newlines)
+	len = Q_strlen( title );
+	while( len > 0 && ((byte)title[len - 1] <= ' ' ))
+		title[--len] = '\0';
+	for( p = title; *p && (byte)*p <= ' '; p++ );
+	Q_strncpy( out, *p ? p : "Saved game", size );
+
+	// UNFORESEEN CONSEQUENCES -> Unforeseen Consequences: narrower, and
+	// like the other labels
+	for( i = 0; out[i]; i++ )
+	{
+		if( out[i] == ' ' )
+			start = true;
+		else
+		{
+			out[i] = start ? Q_toupper( out[i] ) : Q_tolower( out[i] );
+			start = false;
+		}
+	}
+
+	// cut it to the row (beside the date), with dots
+	len = Q_strlen( out );
+	if( VR_MenuTextWidth( out, -1, 2 ) > VR_MENU_BOX_W - 2 * VR_MENU_TEXT_PAD - VR_MENU_DATE_W )
+	{
+		while( len > 1 && VR_MenuTextWidth( out, len, 2 ) + VR_MenuTextWidth( "...", -1, 2 ) > VR_MENU_BOX_W - 2 * VR_MENU_TEXT_PAD - VR_MENU_DATE_W )
+			len--;
+		while( len > 1 && out[len - 1] == ' ' )
+			len--;
+		Q_strncpy( out + len, "...", size - len );
+	}
+}
+
+/*
+What the save lists know about each save file, kept between visits:
+reading a save's header (SV_GetSaveComment opens the save and its map)
+takes milliseconds, so it's done once per file and file time, the first
+time while a map loads (VR_LoadMenuAssets). Opening a page then only
+lists the folder and reads saves made since.
+*/
+#define VR_SAVE_CACHE 32
+
+typedef struct
+{
+	char name[CS_SIZE]; // the file's base name, "" = free
+	int time; // its file time when read
+	qboolean valid; // loadable
+	qboolean has_shot; // save/NAME.bmp was there
+	char title[64];
+	char type[16]; // quick, autosave or ""
+} vr_menu_saveinfo_t;
+
+static vr_menu_saveinfo_t vr_save_cache[VR_SAVE_CACHE];
+static int vr_save_cache_next; // the entry a new file replaces
+
+static const vr_menu_saveinfo_t *VR_MenuSaveInfo( const char *path, int time, int *reads )
+{
+	char name[CS_SIZE], comment[MAX_STRING];
+	vr_menu_saveinfo_t *info;
+	int i;
+
+	COM_FileBase( path, name, sizeof( name ));
+	for( i = 0; i < VR_SAVE_CACHE; i++ )
+	{
+		if( vr_save_cache[i].time == time && !Q_strcmp( vr_save_cache[i].name, name ))
+			return &vr_save_cache[i];
+	}
+
+	// the file changed: forget what was read before (one entry per name)
+	for( i = 0; i < VR_SAVE_CACHE; i++ )
+	{
+		if( !Q_strcmp( vr_save_cache[i].name, name ))
+			vr_save_cache[i].name[0] = '\0';
+	}
+
+	info = &vr_save_cache[vr_save_cache_next];
+	vr_save_cache_next = ( vr_save_cache_next + 1 ) % VR_SAVE_CACHE;
+
+	// the picture of the save this entry was is no longer needed (the
+	// renderer keeps textures by name, so it's freed by name)
+	if( info->name[0] && info->has_shot )
+		GL_FreeImage( va( DEFAULT_SAVE_DIRECTORY "%s.bmp", info->name ));
+
+	Q_strncpy( info->name, name, sizeof( info->name ));
+	info->time = time;
+	info->has_shot = FS_FileExists( va( DEFAULT_SAVE_DIRECTORY "%s.bmp", name ), true ) ? true : false;
+	// a new picture under an old name: never the old texture
+	if( info->has_shot )
+		GL_FreeImage( va( DEFAULT_SAVE_DIRECTORY "%s.bmp", name ));
+	// <old version>, <corrupted>, a missing map: can't be loaded
+	info->valid = SV_GetSaveComment( path, comment ) ? true : false;
+	if( info->valid )
+		VR_MenuSaveTitle( comment, info->title, sizeof( info->title ), info->type, sizeof( info->type ));
+	(*reads)++;
+	return info;
+}
+
+/*
+VR_MenuListSaves
+
+Fills the load or save page from the save folder, the newest saves
+first, unreadable ones left out; pageno -1 only reads the newest saves
+into the cache (while a map loads). Runs when a page opens, never on the
+frames in between.
+*/
+static void VR_MenuListSaves( int pageno )
+{
+	vr_menu_page_t *page = pageno >= 0 ? &vr_menu_pages[pageno] : NULL;
+	vr_menu_savelist_t *list = pageno == VR_PAGE_LOAD ? &vr_load_list : &vr_save_list;
+	double start = Platform_DoubleTime( );
+	search_t *t = FS_Search( DEFAULT_SAVE_DIRECTORY "*.sav", true, true );
+	vr_menu_savefile_t *files = NULL;
+	int i, reads = 0, listed = 0, numfiles = t ? t->numfilenames : 0;
+	time_t now_t = time( NULL );
+	struct tm today = { 0 };
+
+	if( localtime( &now_t ))
+		today = *localtime( &now_t );
+
+	if( page )
+	{
+		page->count = 0;
+		if( pageno == VR_PAGE_SAVE )
+			VR_MenuAddSave( page, list, "New save", "Saves the game in a new slot.", VR_MA_SAVE, VR_BTN_NONE, "new" );
+	}
+
+	if( numfiles > 0 )
+	{
+		files = Mem_Malloc( host.mempool, numfiles * sizeof( *files ));
+		for( i = 0; i < numfiles; i++ )
+		{
+			files[i].path = t->filenames[i];
+			files[i].time = FS_FileTime( t->filenames[i], true );
+		}
+		qsort( files, numfiles, sizeof( *files ), VR_CompareSaves );
+	}
+
+	for( i = 0; i < numfiles && listed < VR_MENU_SAVE_ROWS; i++ )
+	{
+		const vr_menu_saveinfo_t *info = VR_MenuSaveInfo( files[i].path, files[i].time, &reads );
+		char date[64], help[128], shortdate[16];
+		time_t ft = files[i].time;
+		const struct tm *tm;
+
+		int shot;
+
+		if( !info->valid )
+			continue;
+		listed++;
+
+		// the save's picture, uploaded once (the renderer finds it by name
+		// after that); while a map loads for the newest saves, so the page
+		// usually only loads the picture of a save made since
+		shot = info->has_shot ? ref.dllFuncs.GL_LoadTexture( va( DEFAULT_SAVE_DIRECTORY "%s.bmp", info->name ), NULL, 0, TF_IMAGE ) : 0;
+		if( !page )
+			continue;
+
+		tm = localtime( &ft );
+		if( tm )
+		{
+			strftime( shortdate, sizeof( shortdate ), tm->tm_year == today.tm_year && tm->tm_yday == today.tm_yday ? "%H:%M" : "%d %b", tm );
+			strftime( date, sizeof( date ), "%d %b %Y, %H:%M", tm );
+		}
+		else date[0] = shortdate[0] = '\0';
+
+		Q_snprintf( help, sizeof( help ), "%s%s.",
+			!Q_stricmp( info->type, "quick" ) ? "Quick save, " : !Q_stricmp( info->type, "autosave" ) ? "Autosave, " : "Saved ", date );
+		if( pageno == VR_PAGE_LOAD )
+			VR_MenuAddSave( page, list, info->title, help, VR_MA_LOAD, VR_BTN_NONE, info->name );
+		else
+		{
+			Q_strncat( help, " Save over it.", sizeof( help ));
+			VR_MenuAddSave( page, list, info->title, help, VR_MA_SAVE, VR_BTN_NONE, info->name );
+		}
+		list->shot[page->count - 1] = shot;
+		Q_strncpy( list->date[page->count - 1], shortdate, sizeof( list->date[0] ));
+	}
+
+	if( page )
+	{
+		if( pageno == VR_PAGE_LOAD && !listed )
+			VR_MenuAddSave( page, list, "No saved games", "Save from the pause menu.", VR_MA_NONE, VR_BTN_NONE, NULL );
+		VR_MenuAddSave( page, list, "Cancel", "Back to the menu.", VR_MA_BACK, VR_BTN_CANCEL, NULL );
+	}
+
+	if( files )
+		Mem_Free( files );
+	if( t )
+		Mem_Free( t );
+
+	Con_Reportf( "VR: menu: %d save files, %d listed%s%s, %d read (%.1f ms)\n", numfiles, listed,
+		page ? " on the " : " (cached for the menu)", page ? ( pageno == VR_PAGE_LOAD ? "load page" : "save page" ) : "",
+		reads, ( Platform_DoubleTime( ) - start ) * 1000.0 );
+}
+
 // closes the menu and runs a command that starts a game (or loads one)
 static void VR_MenuLaunch( const char *cmd )
 {
@@ -1192,16 +1496,40 @@ static void VR_MenuActivate( int index, int part, vr_menu_action_t action )
 	case VR_MA_RESUME:
 		VR_MenuSetOpen( false, false );
 		break;
-	case VR_MA_QUICKSAVE:
-		// the game saves and carries on, like the quick save key
-		VR_MenuSetOpen( false, false );
-		Cbuf_AddText( "save quick\n" );
-		break;
-	case VR_MA_QUICKLOAD:
-		VR_MenuLaunch( "load quick\n" );
-		break;
 	case VR_MA_PAGE:
-		VR_MenuForward( vr_menu_pages[vrm.page].items[index].page, index );
+	{
+		int page = vr_menu_pages[vrm.page].items[index].page;
+
+		if( page == VR_PAGE_LOAD || page == VR_PAGE_SAVE )
+			VR_MenuListSaves( page );
+		VR_MenuForward( page, index );
+		break;
+	}
+	case VR_MA_LOAD:
+		VR_MenuLaunch( va( "load \"%s\"\n", vr_load_list.name[index] ));
+		break;
+	case VR_MA_SAVE:
+		if( !Q_strcmp( vr_save_list.name[index], "new" ))
+		{
+			// the game saves and carries on, like the quick save key;
+			// the world's back at full brightness for the save's picture
+			VR_MenuSetOpen( false, false );
+			vrm.dim = 0.0f;
+			Cbuf_AddText( "save new\n" );
+		}
+		else
+		{
+			Q_strncpy( vr_save_chosen, vr_save_list.name[index], sizeof( vr_save_chosen ));
+			vr_save_chosen_shot = vr_save_list.shot[index];
+			VR_MenuForward( VR_PAGE_OVERWRITE, index );
+		}
+		break;
+	case VR_MA_SAVE_YES:
+		VR_MenuSetOpen( false, false );
+		vrm.dim = 0.0f;
+		Cbuf_AddText( va( "save \"%s\"\n", vr_save_chosen ));
+		break;
+	case VR_MA_NONE:
 		break;
 	case VR_MA_OPTION:
 	{
@@ -1344,8 +1672,10 @@ void VR_MenuUpdate( void )
 		int index = vrm.hover;
 		const vr_menu_item_t *item = &vr_menu_pages[vrm.page].items[index];
 
-		// settings have their own step and end sounds
-		if( item->action != VR_MA_OPTION )
+		// settings have their own step and end sounds, No saved games buzzes
+		if( item->action == VR_MA_NONE )
+			VR_MenuSound( VR_SND_DENY );
+		else if( item->action != VR_MA_OPTION )
 			VR_MenuSound( VR_SND_SELECT );
 		VR_Haptic( VR_HAND_RIGHT, 0.04f, 0.6f );
 		Con_Reportf( "VR: menu: %s\n", item->label );
@@ -1624,7 +1954,10 @@ static void VR_MenuLabel( const vr_menu_item_t *item, int i, float x, float y, d
 		int line = VR_MenuLineHeight( 2 );
 		int pressed = hover && vrm.pressed == i;
 
-		VR_MenuGlowText( item->label, x, y - line / 2, 2, pressed ? 160 : hover ? 255 : 192, decay * ( pressed ? 32 : 64 ) / VR_MENU_GLOW );
+		// rows are bright behind it: a fainter halo there (like a setting's name)
+		int halo = vr_menu_pages[vrm.page].rows ? 36 : 64;
+
+		VR_MenuGlowText( item->label, x, y - line / 2, 2, pressed ? 160 : hover ? 255 : 192, decay * ( pressed ? halo / 2 : halo ) / VR_MENU_GLOW );
 	}
 }
 
@@ -1785,11 +2118,54 @@ void VR_MenuDraw( int vw, int vh )
 		if( item->option )
 			VR_MenuOptionRow( item, i, y, h, now );
 		else VR_MenuLabel( item, i, VR_MENU_BOX_X + VR_MENU_TEXT_PAD, y + h * 0.5f, now );
+
+		// a save's date, so saves of the same chapter tell apart
+		if( vrm.page == VR_PAGE_LOAD || vrm.page == VR_PAGE_SAVE )
+		{
+			const char *date = vrm.page == VR_PAGE_LOAD ? vr_load_list.date[i] : vr_save_list.date[i];
+
+			if( date[0] )
+				VR_MenuText( date, -1, VR_MENU_BOX_X + VR_MENU_BOX_W - VR_MENU_TEXT_PAD - VR_MenuTextWidth( date, -1, 2 ),
+					y + ( h - line ) * 0.5f, 2, hover ? 255 : 160 );
+		}
 	}
 
 	if( vrm.hover >= 0 )
-		VR_MenuWrapped( page->items[vrm.hover].help, VR_MENU_HELP_X, VR_MenuItemY( vrm.page, vrm.hover ) + ( h - line ) / 2,
+	{
+		int help_y = VR_MenuItemY( vrm.page, vrm.hover ) + ( h - line ) / 2;
+		int shot = 0;
+
+		// a save's picture, like Half-Life: Alyx's save list: in a frame
+		// right of the list, fading in with the description, which goes
+		// under it
+		if( vrm.page == VR_PAGE_LOAD )
+			shot = vr_load_list.shot[vrm.hover];
+		else if( vrm.page == VR_PAGE_SAVE )
+			shot = vr_save_list.shot[vrm.hover];
+		else if( vrm.page == VR_PAGE_OVERWRITE )
+			shot = vr_save_chosen_shot;
+		if( shot )
+		{
+			float x = VR_MENU_HELP_X, y = VR_MENU_ITEMS_Y;
+			int b = (int)( 255 * hover_in * vrm.fade );
+
+			// opaque, so the world doesn't show through it (it brightens
+			// up from black as it fades in)
+			VR_MenuWriteAlpha( true );
+			ref.dllFuncs.GL_SetRenderMode( kRenderNormal );
+			ref.dllFuncs.Color4ub( b, b, b, 255 );
+			ref.dllFuncs.R_DrawStretchPic( vrm.ox + x * vrm.sx, vrm.oy + y * vrm.sy, VR_MENU_SHOT_W * vrm.sx, VR_MENU_SHOT_H * vrm.sy, 0.0f, 0.0f, 1.0f, 1.0f, shot );
+			VR_MenuWriteAlpha( false );
+			VR_MenuFill( x - 4, y - 4, VR_MENU_SHOT_W + 8, 2, 160 );
+			VR_MenuFill( x - 4, y + VR_MENU_SHOT_H + 2, VR_MENU_SHOT_W + 8, 2, 160 );
+			VR_MenuFill( x - 4, y - 2, 2, VR_MENU_SHOT_H + 4, 160 );
+			VR_MenuFill( x + VR_MENU_SHOT_W + 2, y - 2, 2, VR_MENU_SHOT_H + 4, 160 );
+			help_y = VR_MENU_ITEMS_Y + VR_MENU_SHOT_H + 24;
+		}
+
+		VR_MenuWrapped( page->items[vrm.hover].help, VR_MENU_HELP_X, help_y,
 			VR_MENU_HELP_W, 2, 192, (int)(( now - vrm.hover_time ) * VR_MENU_SCAN_RATE ) + 1 );
+	}
 
 	// the pointer: a small cross like the HUD's crosshair, never faded
 	vrm.fade = 1.0f;
