@@ -370,7 +370,7 @@ static void VR_MainMenuPlace( qboolean force )
 	qboolean has_spot;
 	edict_t *ent;
 
-	if( !SV_Active( ) || !sv.background || !svs.clients )
+	if( !SV_Active( ) || !svs.clients || !( sv.background || ( force && Cvar_VariableInteger( "sv_cheats" ))))
 	{
 		vrm.placed = false;
 		return;
@@ -406,9 +406,9 @@ static void VR_MainMenuPlace( qboolean force )
 
 static void VR_MainMenuPlace_f( void )
 {
-	if( !SV_Active( ) || !sv.background )
+	if( !SV_Active( ) || !( sv.background || Cvar_VariableInteger( "sv_cheats" )))
 	{
-		Con_Printf( "VR: vr_mainmenu_place only works on a background map (map_background)\n" );
+		Con_Printf( "VR: vr_mainmenu_place only works on a background map (map_background) or with sv_cheats 1\n" );
 		return;
 	}
 	VR_MainMenuPlace( true );
