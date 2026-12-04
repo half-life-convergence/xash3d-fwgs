@@ -23,7 +23,8 @@ VR_PausesGame) and the world dims behind it.
 It looks like Half-Life's weapon selection: everything is drawn additively
 in the HUD's orange, the buttons are translucent orange boxes like the
 weapon buckets, lined with the scanlines from behind the HUD's weapon
-icons (brighter when pointed at), the pointed one gets the HUD's selection
+icons (brighter when pointed at), on a panel lined the same way in a
+deeper, dimmer yellow (like Half-Life: Alyx's), the pointed one gets the HUD's selection
 frame (snapping in) and the HUD's divider beside it, and its description scans
 out letter by letter like Half-Life's on-screen messages. The button labels
 are Half-Life's own menu buttons (gfx/shell/btns_main.bmp, normal, glow
@@ -73,6 +74,15 @@ player stands (VR_MainMenuPlace), since spawn points are often cramped.
 #define VR_MENU_R 255
 #define VR_MENU_G 160
 #define VR_MENU_B 0
+
+// the panel's background (VR_MenuBackground): a deeper, dimmer yellow than
+// the buttons, so they stand out on it
+#define VR_MENU_BG_R 190
+#define VR_MENU_BG_G 88
+#define VR_MENU_BG_B 6
+#define VR_MENU_BG_FILL  20  // the fill's strength (the buttons' is 28)
+#define VR_MENU_BG_LINES 200 // the scanlines' brightness (the buttons' is 255)
+#define VR_MENU_BG_EDGE  160 // the outline's strength
 
 // layout, in panel pixels (VR_MENU_WIDTH x VR_MENU_HEIGHT)
 #define VR_MENU_TITLE_X  64
@@ -1710,7 +1720,8 @@ VR_MenuPicPart
 
 Columns u0..u1 (0..1 of its width) of a picture, stretched onto x y w h.
 */
-static void VR_MenuPicRect( const vr_menu_pic_t *pic, float u0, float u1, float v0, float v1, float x, float y, float w, float h, int brightness )
+// ... tinted r g b instead of the HUD colour
+static void VR_MenuPicRectTint( const vr_menu_pic_t *pic, float u0, float u1, float v0, float v1, float x, float y, float w, float h, int r, int g, int b, int brightness )
 {
 	int tex, fw = 0, fh = 0;
 	float left, right, top, bottom;
@@ -1729,9 +1740,48 @@ static void VR_MenuPicRect( const vr_menu_pic_t *pic, float u0, float u1, float 
 	top = pic->y + pic->h * v0;
 	bottom = pic->y + pic->h * v1;
 	ref.dllFuncs.GL_SetRenderMode( kRenderTransAdd );
-	ref.dllFuncs.Color4ub( VR_MENU_R * brightness / 255, VR_MENU_G * brightness / 255, VR_MENU_B * brightness / 255, 255 );
+	ref.dllFuncs.Color4ub( r * brightness / 255, g * brightness / 255, b * brightness / 255, 255 );
 	ref.dllFuncs.R_DrawStretchPic( vrm.ox + x * vrm.sx, vrm.oy + y * vrm.sy, w * vrm.sx, h * vrm.sy,
 		left / fw, top / fh, right / fw, bottom / fh, tex );
+}
+
+static void VR_MenuPicRect( const vr_menu_pic_t *pic, float u0, float u1, float v0, float v1, float x, float y, float w, float h, int brightness )
+{
+	VR_MenuPicRectTint( pic, u0, u1, v0, v1, x, y, w, h, VR_MENU_R, VR_MENU_G, VR_MENU_B, brightness );
+}
+
+/*
+VR_MenuBackground
+
+The panel itself, styled like the buttons (a translucent fill lined with
+the HUD weapon icons' scanlines, additive over the dark backdrop) but in a
+deeper, dimmer yellow, so the HUD-orange buttons stand out on it, like
+Half-Life: Alyx's menu panels. The scanline strip is tiled down the panel
+at its button size, so the lines keep the buttons' spacing. It doesn't
+fade in with the page: the panel stays put while pages change.
+*/
+static void VR_MenuBackground( void )
+{
+	float fade = vrm.fade;
+	int y;
+
+	vrm.fade = 1.0f;
+	ref.dllFuncs.FillRGBA( kRenderTransAdd, vrm.ox, vrm.oy, VR_MENU_WIDTH * vrm.sx, VR_MENU_HEIGHT * vrm.sy,
+		VR_MENU_BG_R, VR_MENU_BG_G, VR_MENU_BG_B, VR_MENU_BG_FILL );
+	for( y = 0; y < VR_MENU_HEIGHT; y += VR_MENU_BOX_H )
+	{
+		int h = Q_min( VR_MENU_BOX_H, VR_MENU_HEIGHT - y );
+
+		VR_MenuPicRectTint( &vrm.scanlines, 0.0f, 1.0f, 0.0f, (float)h / VR_MENU_BOX_H, 0, y, VR_MENU_WIDTH, h,
+			VR_MENU_BG_R, VR_MENU_BG_G, VR_MENU_BG_B, VR_MENU_BG_LINES );
+	}
+
+	// a thin edge around it, like a bucket's outline
+	ref.dllFuncs.FillRGBA( kRenderTransAdd, vrm.ox, vrm.oy, VR_MENU_WIDTH * vrm.sx, 2 * vrm.sy, VR_MENU_BG_R, VR_MENU_BG_G, VR_MENU_BG_B, VR_MENU_BG_EDGE );
+	ref.dllFuncs.FillRGBA( kRenderTransAdd, vrm.ox, vrm.oy + ( VR_MENU_HEIGHT - 2 ) * vrm.sy, VR_MENU_WIDTH * vrm.sx, 2 * vrm.sy, VR_MENU_BG_R, VR_MENU_BG_G, VR_MENU_BG_B, VR_MENU_BG_EDGE );
+	ref.dllFuncs.FillRGBA( kRenderTransAdd, vrm.ox, vrm.oy + 2 * vrm.sy, 2 * vrm.sx, ( VR_MENU_HEIGHT - 4 ) * vrm.sy, VR_MENU_BG_R, VR_MENU_BG_G, VR_MENU_BG_B, VR_MENU_BG_EDGE );
+	ref.dllFuncs.FillRGBA( kRenderTransAdd, vrm.ox + ( VR_MENU_WIDTH - 2 ) * vrm.sx, vrm.oy + 2 * vrm.sy, 2 * vrm.sx, ( VR_MENU_HEIGHT - 4 ) * vrm.sy, VR_MENU_BG_R, VR_MENU_BG_G, VR_MENU_BG_B, VR_MENU_BG_EDGE );
+	vrm.fade = fade;
 }
 
 static void VR_MenuPicPart( const vr_menu_pic_t *pic, float u0, float u1, float x, float y, float w, float h, int brightness )
@@ -2092,6 +2142,7 @@ void VR_MenuDraw( int vw, int vh )
 		vrm.oy = ( vh - VR_MENU_HEIGHT * fit ) * 0.5f * refState.height / vh;
 	}
 
+	VR_MenuBackground( );
 	VR_MenuTitle( page, now );
 
 	for( i = 0; i < page->count; i++ )
