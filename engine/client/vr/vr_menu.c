@@ -40,14 +40,20 @@ The right hand points (its aim ray onto the panel), the trigger clicks.
 Nothing here loads anything while the menu is up: the pictures and sounds
 come in with the map (VR_LoadMenuAssets).
 
+Half-Life's Configuration item opens options pages on the panel too,
+laid out like the original game's (Controls, Audio, Video, Game options),
+holding the VR settings next to the original ones: rows with a name and a
+value between the original menu's arrows, stepping existing archived
+cvars (vr_menu_options). Pages nest (a stack), and the menu button steps
+back up it; it never brings up Half-Life's 2D menu, which looks wrong in
+the headset.
+
 The same panel is the main menu. In VR, when Half-Life's menu is up with
 nothing running, VR_MainMenuStart loads vr_mainmenu_scene's map as the
 engine's background map (map_background: the player is frozen, nothing attacks,
 Half-Life's menu stays active over it). While that runs, the eyes draw
 the world (cl_view.c asks VR_MainMenuOpen) and the panel opens on its own
-with the main menu's pages instead of the pause menu's. The menu button
-swaps between it and Half-Life's 2D menu (vrm.gamemenu), which the eyes
-then get as the desktop copy, as before. The scene can name where the
+with the main menu's pages instead of the pause menu's. The scene can name where the
 player stands (VR_MainMenuPlace), since spawn points are often cramped.
 */
 
@@ -79,6 +85,12 @@ player stands (VR_MainMenuPlace), since spawn points are often cramped.
 #define VR_MENU_DIVIDER_X ( VR_MENU_BOX_X + VR_MENU_BOX_W + 20 ) // the HUD's divider beside the pointed box
 #define VR_MENU_HELP_X   ( VR_MENU_BOX_X + VR_MENU_BOX_W + 44 ) // the pointed item's description
 #define VR_MENU_HELP_W   ( VR_MENU_WIDTH - VR_MENU_HELP_X - 40 )
+#define VR_MENU_ROW_H    54  // option rows (pages with settings): nine fit
+#define VR_MENU_ROW_GAP  6
+#define VR_MENU_ARROW    32  // the original menu's 16 x 16 arrows, doubled
+#define VR_MENU_VALUE_W  230 // an option's value with its arrows, at the row's right end
+#define VR_MENU_ARROW_HIT 64 // pixels of the value area at each end that click its arrow
+#define VR_MENU_STACK    4   // how deep pages nest
 
 #define VR_MENU_DIM       0.6f  // how dark the world gets behind the menu
 #define VR_MENU_DIM_TIME  0.15f // seconds the dimming takes
@@ -101,16 +113,15 @@ typedef enum
 	VR_MA_RESUME = 0,
 	VR_MA_QUICKSAVE,
 	VR_MA_QUICKLOAD,
-	VR_MA_GAMEMENU,
+	VR_MA_PAGE, // to the item's page (a level deeper)
+	VR_MA_OPTION, // steps the item's setting
 	VR_MA_QUIT,
 	VR_MA_QUIT_YES,
-	VR_MA_QUIT_NO,
-	VR_MA_NEWGAME,
 	VR_MA_HAZARD,
 	VR_MA_SKILL_EASY,
 	VR_MA_SKILL_MEDIUM,
 	VR_MA_SKILL_HARD,
-	VR_MA_BACK, // to the main menu's first page
+	VR_MA_BACK, // a level up (Cancel, Done)
 } vr_menu_action_t;
 
 // Half-Life's menu buttons, rows of gfx/shell/btns_main.bmp (mainui's
@@ -119,6 +130,7 @@ typedef enum
 #define VR_BTN_NEWGAME   0
 #define VR_BTN_RESUME    1
 #define VR_BTN_HAZARD    2
+#define VR_BTN_CONFIG    3
 #define VR_BTN_LOADGAME  4
 #define VR_BTN_QUIT      7
 #define VR_BTN_EASY      9
@@ -126,6 +138,11 @@ typedef enum
 #define VR_BTN_DIFFICULT 11
 #define VR_BTN_SAVEGAME 12
 #define VR_BTN_CANCEL   14
+#define VR_BTN_GAMEOPTIONS 15
+#define VR_BTN_VIDEO    16
+#define VR_BTN_AUDIO    17
+#define VR_BTN_CONTROLS 18
+#define VR_BTN_DONE     19
 
 #define VR_BTN_W      156 // pixels; each button has three 26 pixel rows: normal, glow, pressed
 #define VR_BTN_H      26
@@ -133,12 +150,31 @@ typedef enum
 #define VR_BTN_GLOW   1
 #define VR_BTN_PRESSED 2
 
+/*
+A setting on an options page: an archived cvar, either one of a list of
+values (count > 0, names shown) or a range stepped by step (count 0,
+shown with format after times display, zero's name for 0 if it has one).
+*/
+typedef struct
+{
+	const char *cvar;
+	int count;
+	const float *values;
+	const char *const *names;
+	float min, max, step;
+	float display; // the value times this goes into format
+	const char *format;
+	const char *zero;
+} vr_menu_option_t;
+
 typedef struct
 {
 	const char *label; // as the button's picture reads (logs, and the fallback text)
 	const char *help;
 	vr_menu_action_t action;
 	int button; // VR_BTN_*
+	int page; // VR_MA_PAGE: VR_PAGE_*
+	const vr_menu_option_t *option; // VR_MA_OPTION
 } vr_menu_item_t;
 
 typedef struct
@@ -146,30 +182,91 @@ typedef struct
 	const char *title;
 	const vr_menu_item_t *items;
 	int count;
+	qboolean rows; // options page: shorter rows, so more fit
 } vr_menu_page_t;
+
+#define VR_PAGE_MAIN     0
+#define VR_PAGE_QUIT     1
+#define VR_PAGE_TITLE    2
+#define VR_PAGE_SKILL    3
+#define VR_PAGE_MAINQUIT 4
+#define VR_PAGE_CONFIG   5
+#define VR_PAGE_CONTROLS 6
+#define VR_PAGE_AUDIO    7
+#define VR_PAGE_VIDEO    8
+#define VR_PAGE_GAME     9
+
+/*
+vr_menu_options
+
+The settings the options pages offer. The original game's sections, with
+the VR ones where they belong: the cvars live in vr_input.c, vr_openxr.c
+and vr_reload.c (all archived, so they save with the config) and the
+sound code. Brightness and gamma are left out: changing them rebuilds
+the lightmaps, which stalls a frame.
+*/
+static const float vr_values_offon[] = { 0.0f, 1.0f };
+static const char *const vr_names_offon[] = { "Off", "On" };
+static const char *const vr_names_turn[] = { "Snap", "Smooth" };
+static const float vr_values_snap[] = { 30.0f, 45.0f, 60.0f, 90.0f };
+static const char *const vr_names_snap[] = { "30 degrees", "45 degrees", "60 degrees", "90 degrees" };
+static const char *const vr_names_movedir[] = { "Head", "Left hand" };
+static const float vr_values_crouchbutton[] = { 1.0f, 0.0f };
+static const char *const vr_names_crouchbutton[] = { "Toggle", "Hold" };
+static const float vr_values_msaa[] = { 0.0f, 2.0f, 4.0f, 8.0f };
+static const char *const vr_names_msaa[] = { "Off", "2x", "4x", "8x" };
+static const char *const vr_names_mirror[] = { "Left eye", "Full view" };
+static const float vr_values_levelfade[] = { 0.0f, 0.4f };
+
+#define VR_OPT_LIST( cvar, values, names ) { cvar, ARRAYSIZE( values ), values, names }
+#define VR_OPT_ONOFF( cvar ) VR_OPT_LIST( cvar, vr_values_offon, vr_names_offon )
+#define VR_OPT_RANGE( cvar, min, max, step, display, format, zero ) { cvar, 0, NULL, NULL, min, max, step, display, format, zero }
+
+static const vr_menu_option_t vr_opt_turnmode = VR_OPT_LIST( "vr_turnmode", vr_values_offon, vr_names_turn );
+static const vr_menu_option_t vr_opt_snapturn = VR_OPT_LIST( "vr_snapturn", vr_values_snap, vr_names_snap );
+static const vr_menu_option_t vr_opt_turnspeed = VR_OPT_RANGE( "vr_turnspeed", 60.0f, 360.0f, 30.0f, 1.0f, "%.0f deg/s", NULL );
+static const vr_menu_option_t vr_opt_movespeed = VR_OPT_RANGE( "vr_movespeed", 0.0f, 8.0f, 0.5f, 1.0f, "%.1f m/s", "Original" );
+static const vr_menu_option_t vr_opt_movedir = VR_OPT_LIST( "vr_movedir", vr_values_offon, vr_names_movedir );
+static const vr_menu_option_t vr_opt_crouchtoggle = VR_OPT_LIST( "vr_crouchtoggle", vr_values_crouchbutton, vr_names_crouchbutton );
+static const vr_menu_option_t vr_opt_crouchheight = VR_OPT_RANGE( "vr_crouchheight", 0.0f, 1.5f, 0.1f, 1.0f, "%.1f m", "Off" );
+static const vr_menu_option_t vr_opt_instantduck = VR_OPT_ONOFF( "vr_instantduck" );
+static const vr_menu_option_t vr_opt_volume = VR_OPT_RANGE( "volume", 0.0f, 1.0f, 0.1f, 100.0f, "%.0f%%", "Off" );
+static const vr_menu_option_t vr_opt_music = VR_OPT_RANGE( "MP3Volume", 0.0f, 1.0f, 0.1f, 100.0f, "%.0f%%", "Off" );
+static const vr_menu_option_t vr_opt_renderscale = VR_OPT_RANGE( "vr_renderscale", 0.5f, 2.0f, 0.1f, 100.0f, "%.0f%%", NULL );
+static const vr_menu_option_t vr_opt_msaa = VR_OPT_LIST( "vr_msaa", vr_values_msaa, vr_names_msaa );
+static const vr_menu_option_t vr_opt_mirror = VR_OPT_LIST( "vr_mirror", vr_values_offon, vr_names_mirror );
+static const vr_menu_option_t vr_opt_manualreload = VR_OPT_ONOFF( "vr_manualreload" );
+static const vr_menu_option_t vr_opt_ejectfirst = VR_OPT_ONOFF( "vr_ejectfirst" );
+static const vr_menu_option_t vr_opt_recoil = VR_OPT_RANGE( "vr_recoil", 0.0f, 2.0f, 0.25f, 100.0f, "%.0f%%", "Off" );
+static const vr_menu_option_t vr_opt_twohanded = VR_OPT_ONOFF( "vr_twohanded" );
+static const vr_menu_option_t vr_opt_roomscale = VR_OPT_ONOFF( "vr_roomscale" );
+static const vr_menu_option_t vr_opt_levelfade = VR_OPT_LIST( "vr_levelfade", vr_values_levelfade, vr_names_offon );
+static const vr_menu_option_t vr_opt_autocrouch = VR_OPT_ONOFF( "vr_autocrouch" );
+
+#define VR_ROW( label, help, opt ) { label, help, VR_MA_OPTION, VR_BTN_NONE, 0, &opt }
 
 static const vr_menu_item_t vr_menu_main_items[] =
 {
 	{ "Resume game", "Back to the game.", VR_MA_RESUME, VR_BTN_RESUME },
 	{ "Save game", "Saves in the quick save slot and carries on.", VR_MA_QUICKSAVE, VR_BTN_SAVEGAME },
 	{ "Load game", "Go back to the last quick save.", VR_MA_QUICKLOAD, VR_BTN_LOADGAME },
-	{ "Game menu", "Half-Life's menu: saves, new game, options.", VR_MA_GAMEMENU, VR_BTN_NONE },
+	{ "Configuration", "Controls, audio, video and game options.", VR_MA_PAGE, VR_BTN_CONFIG, VR_PAGE_CONFIG },
 	{ "Quit", "Leave Half-Life.", VR_MA_QUIT, VR_BTN_QUIT },
 };
 
 static const vr_menu_item_t vr_menu_quit_items[] =
 {
 	{ "Quit", "Progress since the last save is lost.", VR_MA_QUIT_YES, VR_BTN_QUIT },
-	{ "Cancel", "Back to the menu.", VR_MA_QUIT_NO, VR_BTN_CANCEL },
+	{ "Cancel", "Back to the menu.", VR_MA_BACK, VR_BTN_CANCEL },
 };
 
 // the main menu, over the background map
 static const vr_menu_item_t vr_menu_title_items[] =
 {
-	{ "New game", "Start Half-Life from the beginning.", VR_MA_NEWGAME, VR_BTN_NEWGAME },
+	{ "New game", "Start Half-Life from the beginning.", VR_MA_PAGE, VR_BTN_NEWGAME, VR_PAGE_SKILL },
 	{ "Hazard course", "Learn to move and fight in the HEV suit.", VR_MA_HAZARD, VR_BTN_HAZARD },
 	{ "Load game", "Carry on from the last quick save.", VR_MA_QUICKLOAD, VR_BTN_LOADGAME },
-	{ "Game menu", "Half-Life's menu: saved games and options.", VR_MA_GAMEMENU, VR_BTN_NONE },
+	{ "Configuration", "Controls, audio, video and game options.", VR_MA_PAGE, VR_BTN_CONFIG, VR_PAGE_CONFIG },
 	{ "Quit", "Leave Half-Life.", VR_MA_QUIT, VR_BTN_QUIT },
 };
 
@@ -187,11 +284,55 @@ static const vr_menu_item_t vr_menu_mainquit_items[] =
 	{ "Cancel", "Back to the main menu.", VR_MA_BACK, VR_BTN_CANCEL },
 };
 
-#define VR_PAGE_MAIN     0
-#define VR_PAGE_QUIT     1
-#define VR_PAGE_TITLE    2
-#define VR_PAGE_SKILL    3
-#define VR_PAGE_MAINQUIT 4
+// Half-Life's Configuration menu
+static const vr_menu_item_t vr_menu_config_items[] =
+{
+	{ "Controls", "Turning, moving and crouching.", VR_MA_PAGE, VR_BTN_CONTROLS, VR_PAGE_CONTROLS },
+	{ "Audio", "Sound and music volume.", VR_MA_PAGE, VR_BTN_AUDIO, VR_PAGE_AUDIO },
+	{ "Video", "Sharpness of the view in the headset.", VR_MA_PAGE, VR_BTN_VIDEO, VR_PAGE_VIDEO },
+	{ "Game options", "Reloading, recoil, room scale and comfort.", VR_MA_PAGE, VR_BTN_GAMEOPTIONS, VR_PAGE_GAME },
+	{ "Done", "Back to the menu.", VR_MA_BACK, VR_BTN_DONE },
+};
+
+static const vr_menu_item_t vr_menu_controls_items[] =
+{
+	VR_ROW( "Turning", "The right stick turns in steps or smoothly.", vr_opt_turnmode ),
+	VR_ROW( "Snap angle", "How far one snap turn goes.", vr_opt_snapturn ),
+	VR_ROW( "Turn speed", "How fast smooth turning goes.", vr_opt_turnspeed ),
+	VR_ROW( "Move speed", "Walking speed at full stick.", vr_opt_movespeed ),
+	VR_ROW( "Move direction", "Walk where the head looks or the left hand points.", vr_opt_movedir ),
+	VR_ROW( "Crouch button", "Press once to crouch, or hold it.", vr_opt_crouchtoggle ),
+	VR_ROW( "Real crouching", "Crouch when your head goes below this height.", vr_opt_crouchheight ),
+	{ "Done", "Back to Configuration.", VR_MA_BACK, VR_BTN_DONE },
+};
+
+static const vr_menu_item_t vr_menu_audio_items[] =
+{
+	VR_ROW( "Volume", "Sound effects and voices.", vr_opt_volume ),
+	VR_ROW( "Music volume", "The soundtrack.", vr_opt_music ),
+	{ "Done", "Back to Configuration.", VR_MA_BACK, VR_BTN_DONE },
+};
+
+static const vr_menu_item_t vr_menu_video_items[] =
+{
+	VR_ROW( "Resolution", "Eye resolution, of what the headset asks for.", vr_opt_renderscale ),
+	VR_ROW( "Anti-aliasing", "Smooths edges; costs speed.", vr_opt_msaa ),
+	VR_ROW( "Desktop window", "The monitor shows the left eye or a full view.", vr_opt_mirror ),
+	{ "Done", "Back to Configuration.", VR_MA_BACK, VR_BTN_DONE },
+};
+
+static const vr_menu_item_t vr_menu_game_items[] =
+{
+	VR_ROW( "Hand reloading", "Reach over a shoulder for ammo to reload.", vr_opt_manualreload ),
+	VR_ROW( "Eject first", "Magazines only go in once the gun is empty.", vr_opt_ejectfirst ),
+	VR_ROW( "Recoil", "How hard shots kick the gun hand.", vr_opt_recoil ),
+	VR_ROW( "Two-handed aim", "Holding a gun with both hands aims it.", vr_opt_twohanded ),
+	VR_ROW( "Room scale", "Walking in your room moves you in the game.", vr_opt_roomscale ),
+	VR_ROW( "Instant crouch", "Crouching is at once, not the original delay.", vr_opt_instantduck ),
+	VR_ROW( "Jump crouches", "Jumping tucks the legs, for ledges and vents.", vr_opt_autocrouch ),
+	VR_ROW( "Level fade", "Fade to black before a level change.", vr_opt_levelfade ),
+	{ "Done", "Back to Configuration.", VR_MA_BACK, VR_BTN_DONE },
+};
 
 static const vr_menu_page_t vr_menu_pages[] =
 {
@@ -200,6 +341,11 @@ static const vr_menu_page_t vr_menu_pages[] =
 	{ "Half-Life", vr_menu_title_items, ARRAYSIZE( vr_menu_title_items ) },
 	{ "Difficulty", vr_menu_skill_items, ARRAYSIZE( vr_menu_skill_items ) },
 	{ "Quit Half-Life?", vr_menu_mainquit_items, ARRAYSIZE( vr_menu_mainquit_items ) },
+	{ "Configuration", vr_menu_config_items, ARRAYSIZE( vr_menu_config_items ) },
+	{ "Controls", vr_menu_controls_items, ARRAYSIZE( vr_menu_controls_items ), true },
+	{ "Audio", vr_menu_audio_items, ARRAYSIZE( vr_menu_audio_items ), true },
+	{ "Video", vr_menu_video_items, ARRAYSIZE( vr_menu_video_items ), true },
+	{ "Game options", vr_menu_game_items, ARRAYSIZE( vr_menu_game_items ), true },
 };
 
 // a rectangle of a sprite's first frame, in the sprite's pixels
@@ -243,26 +389,42 @@ static const vr_menu_pic_def_t vr_scanline_defs[] =
 #define VR_SND_CLOSE  "common/launch_dnmenu1.wav"
 #define VR_SND_MOVE   "common/launch_glow1.wav"
 #define VR_SND_SELECT "common/launch_select2.wav"
+#define VR_SND_STEP   "common/launch_select1.wav" // a setting changed (mainui's slider key)
+#define VR_SND_DENY   "common/launch_deny2.wav" // a setting at its end (mainui's buzz)
+
+// the original menu's spin control arrows: default, pointed at, pressed
+static const char *const vr_arrow_pics[2][3] =
+{
+	{ "gfx/shell/larrowdefault.tga", "gfx/shell/larrowflyover.tga", "gfx/shell/larrowpressed.tga" },
+	{ "gfx/shell/rarrowdefault.tga", "gfx/shell/rarrowflyover.tga", "gfx/shell/rarrowpressed.tga" },
+};
 
 #define VR_MENU_BUTTONS_PIC "gfx/shell/btns_main.bmp"
-#define VR_MENU_MAX_ITEMS 8
+#define VR_MENU_MAX_ITEMS 10
 
 static CVAR_DEFINE_AUTO( vr_menu, "1", FCVAR_ARCHIVE, "the controller's menu button opens the VR pause menu in a game; 0 = Half-Life's 2D menu" );
 static CVAR_DEFINE_AUTO( vr_mainmenu, "1", FCVAR_ARCHIVE, "in VR, the main menu is a panel over a 3D scene (vr_mainmenu_scene) instead of Half-Life's 2D menu" );
 static CVAR_DEFINE_AUTO( vr_mainmenu_scene, "c1a0", FCVAR_ARCHIVE, "the VR main menu's background scene: \"map\" (a scene from vr_menu_scenes, or any map) or \"map x y z yaw\" (where the player stands: the standing player's origin, as vr_info prints it)" );
 static CVAR_DEFINE_AUTO( vr_mainmenu_block, "", 0, "targetnames that never fire in the menu scene (the game DLL's FireTargets checks it), set from vr_menu_scenes when the scene loads" );
-static CVAR_DEFINE_AUTO( vr_debug_menupoint, "", 0, "developer: point at \"x y\" panel pixels on the VR menu instead of with the right hand (the panel is 1024 x 704)" );
+static CVAR_DEFINE_AUTO( vr_debug_menupoint, "", 0, "developer: point at \"x y\" panel pixels on the VR menu instead of with the right hand (the panel is 1280 x 704)" );
 
 static struct
 {
 	qboolean open;
 	qboolean main; // the open menu is the main menu (background map), not the pause menu
-	qboolean gamemenu; // on the background map, the player chose Half-Life's 2D menu
 	qboolean bg_started; // VR_MainMenuStart loaded the background since the last real game
 	qboolean placed; // VR_MainMenuPlace ran for this background map
 	double   launch_until; // the main menu started a game: don't reopen it before this
-	int      page;
+	int      page; // the page shown: stack[depth].page
+	int      depth;
+	struct
+	{
+		int page;
+		int button; // its title is this button's label (VR_BTN_*), -1 = its name
+		int item; // the item of the page below that opened it
+	} stack[VR_MENU_STACK];
 	int      hover; // item pointed at, -1 = none
+	int      hover_part; // on an option row: -1 its left arrow, 1 its right arrow, 0 elsewhere
 	XrPosef  pose; // in the play space, set when the menu opens
 
 	qboolean cursor_valid; // the pointer is on the panel
@@ -277,13 +439,15 @@ static struct
 	qboolean hold_fire; // the menu closed with the trigger pulled: no shot until it's let go
 	qboolean debug_click; // vr_debug_menuclick
 	int      pressed; // item the trigger went down on, -1 = none; it clicks if the trigger comes up on it
+	int      pressed_part; // and where on it (hover_part)
 
 	// effects, Platform_DoubleTime seconds
 	double   page_time; // the page changed: it fades in
 	double   unfocus_time[VR_MENU_MAX_ITEMS]; // the pointer left the item: its glow fades out
-	int      banner_button; // the page's title is this button's label (VR_BTN_*), it flew up from...
-	int      banner_item; // ...this item of the page before
-	int      banner_dir; // 1 = flying up to the title, -1 = back down to banner_item, 0 = none
+	int      banner_button; // a title in flight: this button's label...
+	int      banner_item; // ...between the title and this item...
+	int      banner_page; // ...of this page
+	int      banner_dir; // 1 = flying up to the title, -1 = back down to its item, 0 = none
 	double   banner_time;
 
 	float    dim; // 0..1 of VR_MENU_DIM
@@ -296,6 +460,7 @@ static struct
 	int      buttons_tex; // btns_main.bmp, 0 = not found (labels in the HUD font)
 	int      buttons_w, buttons_h; // its size in pixels
 	int      buttons_count;
+	int      arrows[2][3]; // vr_arrow_pics' textures, 0 = missing
 
 	float    sx, sy; // window units per panel pixel while drawing
 	float    ox, oy; // window units where the panel's top left lands
@@ -356,11 +521,27 @@ void VR_LoadMenuAssets( void )
 		}
 	}
 
+	// the arrows of the options' values
+	{
+		int side, state;
+
+		for( side = 0; side < 2; side++ )
+		{
+			for( state = 0; state < 3; state++ )
+			{
+				const char *name = vr_arrow_pics[side][state];
+				vrm.arrows[side][state] = FS_FileExists( name, false ) ? ref.dllFuncs.GL_LoadTexture( name, NULL, 0, TF_IMAGE ) : 0;
+			}
+		}
+	}
+
 	// loaded with the map's sounds, so playing them reads nothing
 	S_RegisterSound( VR_SND_OPEN );
 	S_RegisterSound( VR_SND_CLOSE );
 	S_RegisterSound( VR_SND_MOVE );
 	S_RegisterSound( VR_SND_SELECT );
+	S_RegisterSound( VR_SND_STEP );
+	S_RegisterSound( VR_SND_DENY );
 }
 
 // local sounds on the static channel play while the game is paused
@@ -416,9 +597,9 @@ qboolean VR_MainMenuOverWorld( void )
 	// the eyes draw the scene while it settles too: the loading panel
 	// covers it, but the hold counts drawn frames and the menu's placement
 	// needs a fresh head pose. And while the eyes fade in after the panel,
-	// before the menu opens (VR_ShowingLoad), unless Half-Life's menu was chosen
+	// before the menu opens (VR_ShowingLoad)
 	return ( vrm.open && vrm.main ) || VR_MainMenuSettling( )
-		|| ( vr_mainmenu.value && cl.background && !vrm.gamemenu && VR_ShowingLoad( ));
+		|| ( vr_mainmenu.value && cl.background && VR_ShowingLoad( ));
 }
 
 qboolean VR_MenuOpen( void )
@@ -611,37 +792,72 @@ void VR_MainMenuStart( void )
 	Cmd_ExecuteString( va( "map_background %s", map ));
 }
 
-/*
-VR_MenuSetPage
-
-Shows a page, fading in. From a button (item of the current page, with a
-picture): that button's label flies up to become the page's title.
-Back (from < 0) sends the title back down to the button it came from.
-*/
-static void VR_MenuSetPage( int page, int from )
+// the page shown changed: it fades in, nothing pointed at or pressed yet
+static void VR_MenuShowPage( int page )
 {
-	double now = Platform_DoubleTime( );
 	int i;
 
-	if( from >= 0 )
-	{
-		const vr_menu_item_t *item = &vr_menu_pages[vrm.page].items[from];
-
-		vrm.banner_button = item->button;
-		vrm.banner_item = from;
-		vrm.banner_dir = item->button >= 0 ? 1 : 0;
-	}
-	else if( vrm.banner_dir == 1 )
-		vrm.banner_dir = -1;
-	else vrm.banner_dir = 0;
-
-	vrm.banner_time = now;
 	vrm.page = page;
-	vrm.page_time = now;
+	vrm.page_time = vrm.banner_time = Platform_DoubleTime( );
 	vrm.hover = -1;
+	vrm.hover_part = 0;
 	vrm.pressed = -1;
 	for( i = 0; i < VR_MENU_MAX_ITEMS; i++ )
 		vrm.unfocus_time[i] = -1.0;
+}
+
+// the first page of the menu, nothing nested
+static void VR_MenuRoot( int page )
+{
+	vrm.depth = 0;
+	vrm.stack[0].page = page;
+	vrm.stack[0].button = VR_BTN_NONE;
+	vrm.stack[0].item = -1;
+	vrm.banner_dir = 0;
+	VR_MenuShowPage( page );
+}
+
+/*
+VR_MenuForward
+
+A level deeper, from item from of the page shown: that button's label
+flies up to become the new page's title, like the banner of Half-Life's
+menu, and stays its title.
+*/
+static void VR_MenuForward( int page, int from )
+{
+	const vr_menu_item_t *item = &vr_menu_pages[vrm.page].items[from];
+
+	if( vrm.depth + 1 >= VR_MENU_STACK )
+		return;
+
+	vrm.banner_button = item->button;
+	vrm.banner_item = from;
+	vrm.banner_page = vrm.page;
+	vrm.banner_dir = item->button >= 0 ? 1 : 0;
+
+	vrm.depth++;
+	vrm.stack[vrm.depth].page = page;
+	vrm.stack[vrm.depth].button = item->button;
+	vrm.stack[vrm.depth].item = from;
+	VR_MenuShowPage( page );
+}
+
+// a level up: the title flies back down to the button it came from;
+// false at the first page
+static qboolean VR_MenuBack( void )
+{
+	if( vrm.depth <= 0 )
+		return false;
+
+	vrm.banner_button = vrm.stack[vrm.depth].button;
+	vrm.banner_item = vrm.stack[vrm.depth].item;
+	vrm.depth--;
+	vrm.banner_page = vrm.stack[vrm.depth].page;
+	vrm.banner_dir = vrm.banner_button >= 0 ? -1 : 0;
+	VR_MenuSound( VR_SND_CLOSE );
+	VR_MenuShowPage( vrm.stack[vrm.depth].page );
+	return true;
 }
 
 static void VR_MenuSetOpen( qboolean open, qboolean sound )
@@ -650,8 +866,7 @@ static void VR_MenuSetOpen( qboolean open, qboolean sound )
 		return;
 
 	vrm.open = open;
-	vrm.banner_dir = 0;
-	VR_MenuSetPage( vrm.main ? VR_PAGE_TITLE : VR_PAGE_MAIN, -1 );
+	VR_MenuRoot( vrm.main ? VR_PAGE_TITLE : VR_PAGE_MAIN );
 	vrm.cursor_valid = false;
 	vrm.beam_valid = false;
 
@@ -686,18 +901,18 @@ static void VR_MainMenuSetOpen( qboolean open, qboolean sound )
 /*
 VR_MenuButton
 
-The controller's menu button: opens the menu in a game, closes it when
-it's up. Anywhere else (Half-Life's own menu, the console, not in a game)
-it toggles Half-Life's 2D menu as before.
+The controller's menu button: opens the menu in a game; while it's up,
+steps back a page, and closes the pause menu from its first page (the
+main menu stays: it's all there is over the scene). Anywhere else
+(Half-Life's own menu, the console, not in a game) it toggles Half-Life's
+2D menu as before.
 */
 static qboolean VR_MenuToggle( void )
 {
-	if( vrm.open && vrm.main )
-	{
-		// over to Half-Life's 2D menu, which is still up behind ours
-		vrm.gamemenu = true;
-		VR_MainMenuSetOpen( false, true );
-	}
+	if( vrm.open && VR_MenuBack( ))
+		;
+	else if( vrm.open && vrm.main )
+		VR_MenuSound( VR_SND_DENY );
 	else if( vrm.open )
 		VR_MenuSetOpen( false, true );
 	else if( VR_MenuAvailable( ))
@@ -706,10 +921,7 @@ static qboolean VR_MenuToggle( void )
 		VR_MenuSetOpen( true, true );
 	}
 	else if( VR_MainMenuAvailable( ))
-	{
-		vrm.gamemenu = false;
 		VR_MainMenuSetOpen( true, true );
-	}
 	else return false;
 	return true;
 }
@@ -859,28 +1071,103 @@ qboolean VR_MenuBeam( XrVector3f *start, XrVector3f *end, qboolean *hit )
 	return true;
 }
 
-static int VR_MenuItemY( int i )
+// a page's boxes: their height, and the top of item i
+static int VR_MenuRowH( int page )
 {
+	return vr_menu_pages[page].rows ? VR_MENU_ROW_H : VR_MENU_BOX_H;
+}
+
+static int VR_MenuItemY( int page, int i )
+{
+	if( vr_menu_pages[page].rows )
+		return VR_MENU_ITEMS_Y + i * ( VR_MENU_ROW_H + VR_MENU_ROW_GAP );
 	return VR_MENU_ITEMS_Y + i * ( VR_MENU_BOX_H + VR_MENU_BOX_GAP );
 }
 
-static int VR_MenuHitItem( float x, float y )
+// the item at x y of the page shown, -1 = none; *part: which arrow of an option row
+static int VR_MenuHitItem( float x, float y, int *part )
 {
 	const vr_menu_page_t *page = &vr_menu_pages[vrm.page];
-	int i;
+	int i, h = VR_MenuRowH( vrm.page );
 
+	*part = 0;
 	if( x < VR_MENU_BOX_X || x >= VR_MENU_BOX_X + VR_MENU_BOX_W )
 		return -1;
 
 	for( i = 0; i < page->count; i++ )
 	{
-		int top = VR_MenuItemY( i );
+		int top = VR_MenuItemY( vrm.page, i );
 
-		if( y >= top && y < top + VR_MENU_BOX_H )
+		if( y >= top && y < top + h )
+		{
+			if( page->items[i].option )
+			{
+				float left = VR_MENU_BOX_X + VR_MENU_BOX_W - VR_MENU_VALUE_W;
+
+				if( x >= left && x < left + VR_MENU_ARROW_HIT )
+					*part = -1;
+				else if( x >= VR_MENU_BOX_X + VR_MENU_BOX_W - VR_MENU_ARROW_HIT )
+					*part = 1;
+			}
 			return i;
+		}
 	}
 
 	return -1;
+}
+
+/*
+Options: the value of a setting, as an index into its list (the nearest
+value, so a cvar set by hand still shows) or the cvar itself.
+*/
+static int VR_OptionIndex( const vr_menu_option_t *opt, float v )
+{
+	int i, best = 0;
+
+	for( i = 1; i < opt->count; i++ )
+	{
+		if( fabs( opt->values[i] - v ) < fabs( opt->values[best] - v ))
+			best = i;
+	}
+	return best;
+}
+
+// the value as shown, into buf
+static void VR_OptionText( const vr_menu_option_t *opt, char *buf, size_t size )
+{
+	float v = Cvar_VariableValue( opt->cvar );
+
+	if( opt->count > 0 )
+		Q_strncpy( buf, opt->names[VR_OptionIndex( opt, v )], size );
+	else if( opt->zero && fabs( v ) < opt->step * 0.5f )
+		Q_strncpy( buf, opt->zero, size );
+	else Q_snprintf( buf, size, opt->format, v * opt->display );
+}
+
+/*
+VR_OptionStep
+
+Steps a setting by dir: lists go round, ranges stop at their ends.
+Returns false if it was at its end already.
+*/
+static qboolean VR_OptionStep( const vr_menu_option_t *opt, int dir )
+{
+	float v = Cvar_VariableValue( opt->cvar ), nv;
+
+	if( opt->count > 0 )
+		nv = opt->values[( VR_OptionIndex( opt, v ) + dir + opt->count ) % opt->count];
+	else
+	{
+		// onto the step grid, so a hand-set value lines up again
+		float steps = floorf(( v - opt->min ) / opt->step + 0.5f ) + dir;
+
+		nv = bound( opt->min, opt->min + steps * opt->step, opt->max );
+		if( fabs( nv - v ) < opt->step * 0.01f )
+			return false;
+	}
+
+	Cvar_SetValue( opt->cvar, nv );
+	return true;
 }
 
 // closes the menu and runs a command that starts a game (or loads one)
@@ -898,7 +1185,7 @@ static void VR_MenuLaunch( const char *cmd )
 	Cbuf_AddText( cmd );
 }
 
-static void VR_MenuActivate( int index, vr_menu_action_t action )
+static void VR_MenuActivate( int index, int part, vr_menu_action_t action )
 {
 	switch( action )
 	{
@@ -913,24 +1200,26 @@ static void VR_MenuActivate( int index, vr_menu_action_t action )
 	case VR_MA_QUICKLOAD:
 		VR_MenuLaunch( "load quick\n" );
 		break;
-	case VR_MA_GAMEMENU:
-		if( vrm.main )
-		{
-			// Half-Life's 2D menu is up behind ours already
-			vrm.gamemenu = true;
-			VR_MainMenuSetOpen( false, false );
-		}
-		else
-		{
-			VR_MenuSetOpen( false, false );
-			Cbuf_AddText( "togglemenu\n" );
-		}
+	case VR_MA_PAGE:
+		VR_MenuForward( vr_menu_pages[vrm.page].items[index].page, index );
 		break;
+	case VR_MA_OPTION:
+	{
+		const vr_menu_item_t *item = &vr_menu_pages[vrm.page].items[index];
+		char value[64];
+
+		// an arrow steps that way, the rest of the row onwards
+		if( VR_OptionStep( item->option, part ? part : 1 ))
+		{
+			VR_MenuSound( VR_SND_STEP );
+			VR_OptionText( item->option, value, sizeof( value ));
+			Con_Reportf( "VR: menu: %s is now %s (%s %s)\n", item->label, value, item->option->cvar, Cvar_VariableString( item->option->cvar ));
+		}
+		else VR_MenuSound( VR_SND_DENY );
+		break;
+	}
 	case VR_MA_QUIT:
-		VR_MenuSetPage( vrm.main ? VR_PAGE_MAINQUIT : VR_PAGE_QUIT, index );
-		break;
-	case VR_MA_NEWGAME:
-		VR_MenuSetPage( VR_PAGE_SKILL, index );
+		VR_MenuForward( vrm.main ? VR_PAGE_MAINQUIT : VR_PAGE_QUIT, index );
 		break;
 	case VR_MA_HAZARD:
 		VR_MenuLaunch( "hazardcourse\n" );
@@ -945,16 +1234,11 @@ static void VR_MenuActivate( int index, vr_menu_action_t action )
 		VR_MenuLaunch( "skill 3\nnewgame\n" );
 		break;
 	case VR_MA_BACK:
-		VR_MenuSound( VR_SND_CLOSE );
-		VR_MenuSetPage( VR_PAGE_TITLE, -1 );
+		VR_MenuBack( );
 		break;
 	case VR_MA_QUIT_YES:
 		VR_MenuSetOpen( false, false );
 		Cbuf_AddText( "quit\n" );
-		break;
-	case VR_MA_QUIT_NO:
-		VR_MenuSound( VR_SND_CLOSE );
-		VR_MenuSetPage( VR_PAGE_MAIN, -1 );
 		break;
 	}
 }
@@ -996,12 +1280,8 @@ void VR_MenuUpdate( void )
 		else VR_MenuSetOpen( false, false );
 	}
 
-	// off the background map the next visit starts with our menu again
-	if( !cl.background )
-		vrm.gamemenu = false;
-
 	// the main menu opens by itself over its scene
-	if( !vrm.open && !vrm.gamemenu && now >= vrm.launch_until && VR_MainMenuAvailable( ))
+	if( !vrm.open && now >= vrm.launch_until && VR_MainMenuAvailable( ))
 		VR_MainMenuSetOpen( true, true );
 
 	// fade the world down and back up; the main menu's scene stays lit
@@ -1020,8 +1300,10 @@ void VR_MenuUpdate( void )
 		&& vrm.cursor_x >= 0.0f && vrm.cursor_x < VR_MENU_WIDTH && vrm.cursor_y >= 0.0f && vrm.cursor_y < VR_MENU_HEIGHT;
 
 	{
-		int hover = vrm.cursor_valid ? VR_MenuHitItem( vrm.cursor_x, vrm.cursor_y ) : -1;
+		int part = 0;
+		int hover = vrm.cursor_valid ? VR_MenuHitItem( vrm.cursor_x, vrm.cursor_y, &part ) : -1;
 
+		vrm.hover_part = part;
 		if( hover != vrm.hover )
 		{
 			if( vrm.hover >= 0 && vrm.hover < VR_MENU_MAX_ITEMS )
@@ -1042,11 +1324,12 @@ void VR_MenuUpdate( void )
 	if( press && vrm.hover >= 0 )
 	{
 		vrm.pressed = vrm.hover;
+		vrm.pressed_part = vrm.hover_part;
 		VR_Haptic( VR_HAND_RIGHT, 0.02f, 0.4f );
 	}
 	if( release )
 	{
-		click = vrm.pressed >= 0 && vrm.pressed == vrm.hover;
+		click = vrm.pressed >= 0 && vrm.pressed == vrm.hover && vrm.pressed_part == vrm.hover_part;
 		vrm.pressed = -1;
 	}
 
@@ -1061,10 +1344,12 @@ void VR_MenuUpdate( void )
 		int index = vrm.hover;
 		const vr_menu_item_t *item = &vr_menu_pages[vrm.page].items[index];
 
-		VR_MenuSound( VR_SND_SELECT );
+		// settings have their own step and end sounds
+		if( item->action != VR_MA_OPTION )
+			VR_MenuSound( VR_SND_SELECT );
 		VR_Haptic( VR_HAND_RIGHT, 0.04f, 0.6f );
 		Con_Reportf( "VR: menu: %s\n", item->label );
-		VR_MenuActivate( index, item->action );
+		VR_MenuActivate( index, vrm.hover_part, item->action );
 	}
 }
 
@@ -1082,10 +1367,10 @@ VR_MenuPicPart
 
 Columns u0..u1 (0..1 of its width) of a picture, stretched onto x y w h.
 */
-static void VR_MenuPicPart( const vr_menu_pic_t *pic, float u0, float u1, float x, float y, float w, float h, int brightness )
+static void VR_MenuPicRect( const vr_menu_pic_t *pic, float u0, float u1, float v0, float v1, float x, float y, float w, float h, int brightness )
 {
 	int tex, fw = 0, fh = 0;
-	float left, right;
+	float left, right, top, bottom;
 
 	if( !pic->sprite || brightness <= 0 || !( tex = R_GetSpriteTexture( pic->sprite, 0 )))
 		return;
@@ -1098,10 +1383,29 @@ static void VR_MenuPicPart( const vr_menu_pic_t *pic, float u0, float u1, float 
 
 	left = pic->x + pic->w * u0;
 	right = pic->x + pic->w * u1;
+	top = pic->y + pic->h * v0;
+	bottom = pic->y + pic->h * v1;
 	ref.dllFuncs.GL_SetRenderMode( kRenderTransAdd );
 	ref.dllFuncs.Color4ub( VR_MENU_R * brightness / 255, VR_MENU_G * brightness / 255, VR_MENU_B * brightness / 255, 255 );
 	ref.dllFuncs.R_DrawStretchPic( vrm.ox + x * vrm.sx, vrm.oy + y * vrm.sy, w * vrm.sx, h * vrm.sy,
-		left / fw, (float)pic->y / fh, right / fw, (float)( pic->y + pic->h ) / fh, tex );
+		left / fw, top / fh, right / fw, bottom / fh, tex );
+}
+
+static void VR_MenuPicPart( const vr_menu_pic_t *pic, float u0, float u1, float x, float y, float w, float h, int brightness )
+{
+	VR_MenuPicRect( pic, u0, u1, 0.0f, 1.0f, x, y, w, h, brightness );
+}
+
+// a whole texture, tinted with the HUD colour, additive
+static void VR_MenuTex( int tex, float x, float y, float w, float h, int brightness )
+{
+	if( !tex || brightness <= 0 )
+		return;
+
+	brightness = bound( 0, (int)( brightness * vrm.fade ), 255 );
+	ref.dllFuncs.GL_SetRenderMode( kRenderTransAdd );
+	ref.dllFuncs.Color4ub( VR_MENU_R * brightness / 255, VR_MENU_G * brightness / 255, VR_MENU_B * brightness / 255, 255 );
+	ref.dllFuncs.R_DrawStretchPic( vrm.ox + x * vrm.sx, vrm.oy + y * vrm.sy, w * vrm.sx, h * vrm.sy, 0.0f, 0.0f, 1.0f, 1.0f, tex );
 }
 
 // a whole HUD picture, tinted with the HUD colour like the game's SPR_Set
@@ -1325,6 +1629,40 @@ static void VR_MenuLabel( const vr_menu_item_t *item, int i, float x, float y, d
 }
 
 /*
+VR_MenuOptionRow
+
+A setting: its name in the HUD font on the left (glowing like the labels),
+its value between the original menu's arrows on the right; the arrow
+pointed at shows its flyover picture, the one held down its pressed one.
+*/
+static void VR_MenuOptionRow( const vr_menu_item_t *item, int i, float y, int h, double now )
+{
+	qboolean hover = i == vrm.hover;
+	int glow = ( hover ? 255 : VR_MenuDecay( i, now )) * 36 / 255; // dimmer than a label's: the row is bright behind it
+	int line = VR_MenuLineHeight( 2 );
+	float ty = y + ( h - line ) * 0.5f;
+	float left = VR_MENU_BOX_X + VR_MENU_BOX_W - VR_MENU_VALUE_W;
+	float right = VR_MENU_BOX_X + VR_MENU_BOX_W - 16 - VR_MENU_ARROW;
+	float ay = y + ( h - VR_MENU_ARROW ) * 0.5f;
+	char value[64];
+	int side;
+
+	VR_MenuGlowText( item->label, VR_MENU_BOX_X + VR_MENU_TEXT_PAD, ty, 2, hover ? 255 : 192, glow );
+
+	for( side = 0; side < 2; side++ )
+	{
+		int part = side ? 1 : -1, state = 0;
+
+		if( hover && vrm.hover_part == part )
+			state = vrm.pressed == i && vrm.pressed_part == part ? 2 : 1;
+		VR_MenuTex( vrm.arrows[side][state], side ? right : left, ay, VR_MENU_ARROW, VR_MENU_ARROW, state ? 255 : 192 );
+	}
+
+	VR_OptionText( item->option, value, sizeof( value ));
+	VR_MenuText( value, -1, ( left + VR_MENU_ARROW + right ) * 0.5f - VR_MenuTextWidth( value, -1, 2 ) * 0.5f, ty, 2, hover ? 255 : 216 );
+}
+
+/*
 VR_MenuTitle
 
 The page's title. A page opened from a button has that button's label
@@ -1332,7 +1670,7 @@ as its title, which flies up from the button over VR_MENU_FADE_TIME
 (back down when going back, over the page before), like the banner of
 Half-Life's menu; other pages have their name in the HUD font.
 */
-static void VR_MenuBannerAt( float frac, float item_y )
+static void VR_MenuBannerAt( int button, float frac, float item_y )
 {
 	float x0 = VR_MENU_BOX_X + VR_MENU_TEXT_PAD, y0 = item_y - VR_BTN_H * VR_MENU_LABEL_SCALE / 2;
 	float x1 = VR_MENU_TITLE_X, y1 = VR_MENU_TITLE_Y - 10;
@@ -1343,28 +1681,38 @@ static void VR_MenuBannerAt( float frac, float item_y )
 
 	// the flying title isn't part of the page fading in under it
 	vrm.fade = 1.0f;
-	VR_MenuButtonPic( vrm.banner_button, VR_BTN_GLOW, x, y, scale, 255 );
-	VR_MenuButtonPic( vrm.banner_button, VR_BTN_NORMAL, x, y, scale, 255 );
+	VR_MenuButtonPic( button, VR_BTN_GLOW, x, y, scale, 255 );
+	VR_MenuButtonPic( button, VR_BTN_NORMAL, x, y, scale, 255 );
 	vrm.fade = fade;
+}
+
+static qboolean VR_MenuHasButton( int button )
+{
+	return vrm.buttons_tex && button >= 0 && button < vrm.buttons_count;
 }
 
 static void VR_MenuTitle( const vr_menu_page_t *page, double now )
 {
 	float frac = bound( 0.0f, (float)(( now - vrm.banner_time ) / VR_MENU_FADE_TIME ), 1.0f );
-	float item_y = VR_MenuItemY( vrm.banner_item ) + VR_MENU_BOX_H * 0.5f;
-	qboolean banner = vrm.buttons_tex && vrm.banner_button >= 0 && vrm.banner_button < vrm.buttons_count;
+	float item_y = VR_MenuItemY( vrm.banner_page, vrm.banner_item ) + VR_MenuRowH( vrm.banner_page ) * 0.5f;
+	qboolean flying = vrm.banner_dir != 0 && frac < 1.0f && VR_MenuHasButton( vrm.banner_button );
+	int own = vrm.stack[vrm.depth].button;
 
-	if( banner && vrm.banner_dir == 1 )
+	// on its way up: it becomes this page's title
+	if( flying && vrm.banner_dir == 1 )
 	{
-		VR_MenuBannerAt( frac, item_y );
+		VR_MenuBannerAt( vrm.banner_button, frac, item_y );
 		return;
 	}
 
-	VR_MenuGlowText( page->title, VR_MENU_TITLE_X, VR_MENU_TITLE_Y, 3, 255, 48 );
+	// the page's own title: the label of the button that opened it, or its name
+	if( VR_MenuHasButton( own ))
+		VR_MenuBannerAt( own, 1.0f, item_y );
+	else VR_MenuGlowText( page->title, VR_MENU_TITLE_X, VR_MENU_TITLE_Y, 3, 255, 48 );
 
-	// going back: the title on its way down to its button
-	if( banner && vrm.banner_dir == -1 && frac < 1.0f )
-		VR_MenuBannerAt( 1.0f - frac, item_y );
+	// going back: the title of the page left, on its way down to its button
+	if( flying && vrm.banner_dir == -1 )
+		VR_MenuBannerAt( vrm.banner_button, 1.0f - frac, item_y );
 }
 
 /*
@@ -1377,7 +1725,7 @@ backdrop.
 void VR_MenuDraw( int vw, int vh )
 {
 	const vr_menu_page_t *page = &vr_menu_pages[vrm.page];
-	int i, line = VR_MenuLineHeight( 2 );
+	int i, line = VR_MenuLineHeight( 2 ), h = VR_MenuRowH( vrm.page );
 	double now = Platform_DoubleTime( );
 	float hover_in = bound( 0.0f, (float)(( now - vrm.hover_time ) / VR_MENU_HOVER_IN ), 1.0f );
 
@@ -1404,7 +1752,7 @@ void VR_MenuDraw( int vw, int vh )
 	{
 		const vr_menu_item_t *item = &page->items[i];
 		qboolean hover = i == vrm.hover;
-		int y = VR_MenuItemY( i );
+		int y = VR_MenuItemY( vrm.page, i );
 		// how lit the box is: snapping in when pointed at, the glow's
 		// fade-out after the pointer left
 		float lit = hover ? hover_in : VR_MenuDecay( i, now ) / 255.0f;
@@ -1413,31 +1761,34 @@ void VR_MenuDraw( int vw, int vh )
 		// label's glow, which would wash out over it), lined like the
 		// HUD's weapon icons; the lines are faint in the picture, so a
 		// lit box gets them twice (additive)
-		VR_MenuFill( VR_MENU_BOX_X, y, VR_MENU_BOX_W, VR_MENU_BOX_H, 28 + (int)( 12 * lit ));
-		VR_MenuPic( &vrm.scanlines, VR_MENU_BOX_X, y, VR_MENU_BOX_W, VR_MENU_BOX_H, 255 );
-		VR_MenuPic( &vrm.scanlines, VR_MENU_BOX_X, y, VR_MENU_BOX_W, VR_MENU_BOX_H, (int)( 255 * lit ));
+		// (shorter rows get the top of the lines, not squeezed ones)
+		VR_MenuFill( VR_MENU_BOX_X, y, VR_MENU_BOX_W, h, 28 + (int)( 12 * lit ));
+		VR_MenuPicRect( &vrm.scanlines, 0.0f, 1.0f, 0.0f, (float)h / VR_MENU_BOX_H, VR_MENU_BOX_X, y, VR_MENU_BOX_W, h, 255 );
+		VR_MenuPicRect( &vrm.scanlines, 0.0f, 1.0f, 0.0f, (float)h / VR_MENU_BOX_H, VR_MENU_BOX_X, y, VR_MENU_BOX_W, h, (int)( 255 * lit ));
 
 		// the selected weapon's frame: its left and right halves (the
 		// corner brackets) at the box's ends, starting out a little bigger
 		if( hover )
 		{
 			float grow = VR_MENU_FRAME_GROW * ( 1.0f - hover_in ) * ( 1.0f - hover_in );
-			float half = VR_MENU_BOX_H * 340.0f / 90.0f * 0.5f; // the frame's own aspect
-			float fy = y - grow, fh = VR_MENU_BOX_H + 2.0f * grow;
+			float half = h * 340.0f / 90.0f * 0.5f; // the frame's own aspect
+			float fy = y - grow, fh = h + 2.0f * grow;
 			int b = (int)( 255 * hover_in );
 
 			VR_MenuPicPart( &vrm.selection, 0.0f, 0.5f, VR_MENU_BOX_X - grow, fy, half, fh, b );
 			VR_MenuPicPart( &vrm.selection, 0.5f, 1.0f, VR_MENU_BOX_X + VR_MENU_BOX_W + grow - half, fy, half, fh, b );
 
 			// the HUD's divider between the box and its description
-			VR_MenuPic( &vrm.divider, VR_MENU_DIVIDER_X, y + ( VR_MENU_BOX_H - 80 ) * 0.5f, 4, 80, b );
+			VR_MenuPic( &vrm.divider, VR_MENU_DIVIDER_X, y + ( h - Q_min( h, 80 )) * 0.5f, 4, Q_min( h, 80 ), b );
 		}
 
-		VR_MenuLabel( item, i, VR_MENU_BOX_X + VR_MENU_TEXT_PAD, y + VR_MENU_BOX_H * 0.5f, now );
+		if( item->option )
+			VR_MenuOptionRow( item, i, y, h, now );
+		else VR_MenuLabel( item, i, VR_MENU_BOX_X + VR_MENU_TEXT_PAD, y + h * 0.5f, now );
 	}
 
 	if( vrm.hover >= 0 )
-		VR_MenuWrapped( page->items[vrm.hover].help, VR_MENU_HELP_X, VR_MenuItemY( vrm.hover ) + ( VR_MENU_BOX_H - line ) / 2,
+		VR_MenuWrapped( page->items[vrm.hover].help, VR_MENU_HELP_X, VR_MenuItemY( vrm.page, vrm.hover ) + ( h - line ) / 2,
 			VR_MENU_HELP_W, 2, 192, (int)(( now - vrm.hover_time ) * VR_MENU_SCAN_RATE ) + 1 );
 
 	// the pointer: a small cross like the HUD's crosshair, never faded
@@ -1451,15 +1802,15 @@ void VR_MenuDraw( int vw, int vh )
 
 void VR_MenuInfo( void )
 {
-	Con_Printf( "VR: main menu %s, scene %s%s%s\n",
+	Con_Printf( "VR: main menu %s, scene %s%s\n",
 		VR_MainMenuOpen( ) ? "open" : VR_MainMenuAvailable( ) ? "closed" : "not available here",
-		vr_mainmenu_scene.string, cl.background ? " (background map running)" : "",
-		vrm.gamemenu ? ", showing Half-Life's menu" : "" );
+		vr_mainmenu_scene.string, cl.background ? " (background map running)" : "" );
 	Con_Printf( "VR: menu scene blocks: %s\n", vr_mainmenu_block.string[0] ? vr_mainmenu_block.string : "nothing" );
-	Con_Printf( "VR: %s menu %s%s, page %s, pointing at %s, cursor %s %.0f %.0f, dim %.2f%s\n",
+	Con_Printf( "VR: %s menu %s%s, page %s (level %d), pointing at %s%s, cursor %s %.0f %.0f, dim %.2f%s\n",
 		vrm.main ? "main" : "pause", vrm.open ? "open" : "closed", ( vrm.main || VR_MenuAvailable( )) ? "" : " (not available here)",
-		vr_menu_pages[vrm.page].title,
+		vr_menu_pages[vrm.page].title, vrm.depth,
 		vrm.hover >= 0 ? vr_menu_pages[vrm.page].items[vrm.hover].label : "nothing",
+		vrm.hover_part < 0 ? " (left arrow)" : vrm.hover_part > 0 ? " (right arrow)" : "",
 		vrm.cursor_valid ? "on the panel at" : "off the panel, last", vrm.cursor_x, vrm.cursor_y, VR_MenuDim( ),
 		vrm.hold_fire ? ", holding fire until the trigger is let go" : "" );
 	if( vrm.open )
@@ -1474,16 +1825,17 @@ void VR_MenuInfo( void )
 				+ ( vrm.beam_end.z - vrm.beam_start.z ) * ( vrm.beam_end.z - vrm.beam_start.z )),
 			vrm.beam_hit ? "ends on the panel" : "misses the panel" );
 	else Con_Printf( "VR: no laser beam\n" );
-	Con_Printf( "VR: menu art: selection frame %s, divider %s, scanlines %s, buttons %s (%d)\n",
+	Con_Printf( "VR: menu art: selection frame %s, divider %s, scanlines %s, arrows %s, buttons %s (%d)\n",
 		vrm.selection.sprite ? vrm.selection.sprite->name : "missing",
 		vrm.divider.sprite ? vrm.divider.sprite->name : "missing",
 		vrm.scanlines.sprite ? vrm.scanlines.sprite->name : "missing",
+		vrm.arrows[0][0] && vrm.arrows[1][0] ? "found" : "missing",
 		vrm.buttons_tex ? VR_MENU_BUTTONS_PIC : "missing, labels in the HUD font", vrm.buttons_count );
 	if( vrm.open )
 		Con_Printf( "VR: menu effects: page fade %.2f, pressed %s, title %s\n",
 			bound( 0.0f, (float)(( Platform_DoubleTime( ) - vrm.page_time ) / VR_MENU_FADE_TIME ), 1.0f ),
 			vrm.pressed >= 0 ? vr_menu_pages[vrm.page].items[vrm.pressed].label : "nothing",
-			vrm.banner_dir == 1 ? "the clicked button's label" : vrm.banner_dir == -1 ? "the page's name (banner went back)" : "the page's name" );
+			VR_MenuHasButton( vrm.stack[vrm.depth].button ) ? "the label of the button that opened it" : "the page's name" );
 }
 
 void VR_MenuInit( void )
