@@ -93,7 +93,7 @@ player stands (VR_MainMenuPlace), since spawn points are often cramped.
 #define VR_MENU_ARROW_HIT 64 // pixels of the value area at each end that click its arrow
 #define VR_MENU_STACK    4   // how deep pages nest
 #define VR_MENU_MAX_ITEMS 10 // items on a page
-#define VR_MENU_SAVE_ROWS 8  // saves listed on the save and load pages (with New save or Cancel, nine rows fit)
+#define VR_MENU_SAVE_ROWS 8  // saves listed on the save and load pages (with New saved game or Cancel, nine rows fit)
 #define VR_MENU_SHOT_W   480 // the pointed save's picture (the engine's 356 x 200 save shot), right of the list
 #define VR_MENU_SHOT_H   270
 #define VR_MENU_DATE_W   120 // a save row's date at its right end ("05 Dec", or the time for today's saves)
@@ -256,53 +256,64 @@ static const vr_menu_option_t vr_opt_autocrouch = VR_OPT_ONOFF( "vr_autocrouch" 
 
 #define VR_ROW( label, help, opt ) { label, help, VR_MA_OPTION, VR_BTN_NONE, 0, &opt }
 
+/*
+Button descriptions read as in Half-Life's own menu (mainui's strings and
+resource/gameui_english.txt). Buttons it shows none for get "". Only what
+the original doesn't have (Game options, the setting rows, the save rows)
+is described in our own words.
+*/
+#define VR_HELP_CONFIG  "Change game settings, configure controls"
+#define VR_HELP_QUIT    "Do you wish to stop playing now?"
+#define VR_HELP_TO_MAIN "Go back to the Main menu"
+#define VR_HELP_SAVE    "Select 'New Saved Game' in the list to create a new file, or select a previously saved game to overwrite a file."
+
 static const vr_menu_item_t vr_menu_main_items[] =
 {
-	{ "Resume game", "Back to the game.", VR_MA_RESUME, VR_BTN_RESUME },
-	{ "Save game", "Save into a new slot or over an old save.", VR_MA_PAGE, VR_BTN_SAVEGAME, VR_PAGE_SAVE },
-	{ "Load game", "Go back to a saved game.", VR_MA_PAGE, VR_BTN_LOADGAME, VR_PAGE_LOAD },
-	{ "Configuration", "Controls, audio, video and game options.", VR_MA_PAGE, VR_BTN_CONFIG, VR_PAGE_CONFIG },
-	{ "Quit", "Leave Half-Life.", VR_MA_QUIT, VR_BTN_QUIT },
+	{ "Resume game", "Return to game.", VR_MA_RESUME, VR_BTN_RESUME },
+	{ "Save game", VR_HELP_SAVE, VR_MA_PAGE, VR_BTN_SAVEGAME, VR_PAGE_SAVE },
+	{ "Load game", "Select a saved game in the list below, then press 'Load game'.", VR_MA_PAGE, VR_BTN_LOADGAME, VR_PAGE_LOAD },
+	{ "Configuration", VR_HELP_CONFIG, VR_MA_PAGE, VR_BTN_CONFIG, VR_PAGE_CONFIG },
+	{ "Quit", VR_HELP_QUIT, VR_MA_QUIT, VR_BTN_QUIT },
 };
 
 static const vr_menu_item_t vr_menu_quit_items[] =
 {
-	{ "Quit", "Progress since the last save is lost.", VR_MA_QUIT_YES, VR_BTN_QUIT },
-	{ "Cancel", "Back to the menu.", VR_MA_BACK, VR_BTN_CANCEL },
+	{ "Quit", "", VR_MA_QUIT_YES, VR_BTN_QUIT },
+	{ "Cancel", "", VR_MA_BACK, VR_BTN_CANCEL },
 };
 
 // the main menu, over the background map
 static const vr_menu_item_t vr_menu_title_items[] =
 {
-	{ "New game", "Start Half-Life from the beginning.", VR_MA_PAGE, VR_BTN_NEWGAME, VR_PAGE_SKILL },
-	{ "Hazard course", "Learn to move and fight in the HEV suit.", VR_MA_HAZARD, VR_BTN_HAZARD },
-	{ "Load game", "Carry on from a saved game.", VR_MA_PAGE, VR_BTN_LOADGAME, VR_PAGE_LOAD },
-	{ "Configuration", "Controls, audio, video and game options.", VR_MA_PAGE, VR_BTN_CONFIG, VR_PAGE_CONFIG },
-	{ "Quit", "Leave Half-Life.", VR_MA_QUIT, VR_BTN_QUIT },
+	{ "New game", "Start a new game.", VR_MA_PAGE, VR_BTN_NEWGAME, VR_PAGE_SKILL },
+	{ "Hazard course", "Learn how to play Half-Life", VR_MA_HAZARD, VR_BTN_HAZARD },
+	{ "Load game", "Load a previously saved game.", VR_MA_PAGE, VR_BTN_LOADGAME, VR_PAGE_LOAD },
+	{ "Configuration", VR_HELP_CONFIG, VR_MA_PAGE, VR_BTN_CONFIG, VR_PAGE_CONFIG },
+	{ "Quit", VR_HELP_QUIT, VR_MA_QUIT, VR_BTN_QUIT },
 };
 
 static const vr_menu_item_t vr_menu_skill_items[] =
 {
-	{ "Easy", "Enemies are weaker and do less damage.", VR_MA_SKILL_EASY, VR_BTN_EASY },
-	{ "Medium", "Half-Life as it was meant to be played.", VR_MA_SKILL_MEDIUM, VR_BTN_MEDIUM },
-	{ "Difficult", "Enemies are tougher and hit harder.", VR_MA_SKILL_HARD, VR_BTN_DIFFICULT },
-	{ "Cancel", "Back to the main menu.", VR_MA_BACK, VR_BTN_CANCEL },
+	{ "Easy", "Play Half-Life on the 'easy' skill setting", VR_MA_SKILL_EASY, VR_BTN_EASY },
+	{ "Medium", "Play Half-Life on the 'medium' skill setting", VR_MA_SKILL_MEDIUM, VR_BTN_MEDIUM },
+	{ "Difficult", "Play Half-Life on the 'difficult' skill setting", VR_MA_SKILL_HARD, VR_BTN_DIFFICULT },
+	{ "Cancel", VR_HELP_TO_MAIN, VR_MA_BACK, VR_BTN_CANCEL },
 };
 
 static const vr_menu_item_t vr_menu_mainquit_items[] =
 {
-	{ "Quit", "Close Half-Life.", VR_MA_QUIT_YES, VR_BTN_QUIT },
-	{ "Cancel", "Back to the main menu.", VR_MA_BACK, VR_BTN_CANCEL },
+	{ "Quit", "", VR_MA_QUIT_YES, VR_BTN_QUIT },
+	{ "Cancel", "", VR_MA_BACK, VR_BTN_CANCEL },
 };
 
 // Half-Life's Configuration menu
 static const vr_menu_item_t vr_menu_config_items[] =
 {
-	{ "Controls", "Turning, moving and crouching.", VR_MA_PAGE, VR_BTN_CONTROLS, VR_PAGE_CONTROLS },
-	{ "Audio", "Sound and music volume.", VR_MA_PAGE, VR_BTN_AUDIO, VR_PAGE_AUDIO },
-	{ "Video", "Sharpness of the view in the headset.", VR_MA_PAGE, VR_BTN_VIDEO, VR_PAGE_VIDEO },
+	{ "Controls", "Change keyboard and mouse settings", VR_MA_PAGE, VR_BTN_CONTROLS, VR_PAGE_CONTROLS },
+	{ "Audio", "Change sound volume and quality", VR_MA_PAGE, VR_BTN_AUDIO, VR_PAGE_AUDIO },
+	{ "Video", "Change screen size, video mode and gamma", VR_MA_PAGE, VR_BTN_VIDEO, VR_PAGE_VIDEO },
 	{ "Game options", "Reloading, recoil, room scale and comfort.", VR_MA_PAGE, VR_BTN_GAMEOPTIONS, VR_PAGE_GAME },
-	{ "Done", "Back to the menu.", VR_MA_BACK, VR_BTN_DONE },
+	{ "Done", VR_HELP_TO_MAIN, VR_MA_BACK, VR_BTN_DONE },
 };
 
 static const vr_menu_item_t vr_menu_controls_items[] =
@@ -314,14 +325,14 @@ static const vr_menu_item_t vr_menu_controls_items[] =
 	VR_ROW( "Move direction", "Walk where the head looks or the left hand points.", vr_opt_movedir ),
 	VR_ROW( "Crouch button", "Press once to crouch, or hold it.", vr_opt_crouchtoggle ),
 	VR_ROW( "Real crouching", "Crouch when your head goes below this height.", vr_opt_crouchheight ),
-	{ "Done", "Back to Configuration.", VR_MA_BACK, VR_BTN_DONE },
+	{ "Done", "", VR_MA_BACK, VR_BTN_DONE },
 };
 
 static const vr_menu_item_t vr_menu_audio_items[] =
 {
 	VR_ROW( "Volume", "Sound effects and voices.", vr_opt_volume ),
 	VR_ROW( "Music volume", "The soundtrack.", vr_opt_music ),
-	{ "Done", "Back to Configuration.", VR_MA_BACK, VR_BTN_DONE },
+	{ "Done", "", VR_MA_BACK, VR_BTN_DONE },
 };
 
 static const vr_menu_item_t vr_menu_video_items[] =
@@ -329,7 +340,7 @@ static const vr_menu_item_t vr_menu_video_items[] =
 	VR_ROW( "Resolution", "Eye resolution, of what the headset asks for.", vr_opt_renderscale ),
 	VR_ROW( "Anti-aliasing", "Smooths edges; costs speed.", vr_opt_msaa ),
 	VR_ROW( "Desktop window", "The monitor shows the left eye or a full view.", vr_opt_mirror ),
-	{ "Done", "Back to Configuration.", VR_MA_BACK, VR_BTN_DONE },
+	{ "Done", "", VR_MA_BACK, VR_BTN_DONE },
 };
 
 static const vr_menu_item_t vr_menu_game_items[] =
@@ -342,13 +353,13 @@ static const vr_menu_item_t vr_menu_game_items[] =
 	VR_ROW( "Instant crouch", "Crouching is at once, not the original delay.", vr_opt_instantduck ),
 	VR_ROW( "Jump crouches", "Jumping tucks the legs, for ledges and vents.", vr_opt_autocrouch ),
 	VR_ROW( "Level fade", "Fade to black before a level change.", vr_opt_levelfade ),
-	{ "Done", "Back to Configuration.", VR_MA_BACK, VR_BTN_DONE },
+	{ "Done", "", VR_MA_BACK, VR_BTN_DONE },
 };
 
 static const vr_menu_item_t vr_menu_overwrite_items[] =
 {
-	{ "Save", "The old save is replaced.", VR_MA_SAVE_YES, VR_BTN_SAVEGAME },
-	{ "Cancel", "Back to the saves.", VR_MA_BACK, VR_BTN_CANCEL },
+	{ "Save", "", VR_MA_SAVE_YES, VR_BTN_SAVEGAME },
+	{ "Cancel", "", VR_MA_BACK, VR_BTN_CANCEL },
 };
 
 /*
@@ -1402,7 +1413,7 @@ static void VR_MenuListSaves( int pageno )
 	{
 		page->count = 0;
 		if( pageno == VR_PAGE_SAVE )
-			VR_MenuAddSave( page, list, "New save", "Saves the game in a new slot.", VR_MA_SAVE, VR_BTN_NONE, "new" );
+			VR_MenuAddSave( page, list, "New saved game", "Saves the game in a new slot.", VR_MA_SAVE, VR_BTN_NONE, "new" );
 	}
 
 	if( numfiles > 0 )
@@ -1461,7 +1472,7 @@ static void VR_MenuListSaves( int pageno )
 	{
 		if( pageno == VR_PAGE_LOAD && !listed )
 			VR_MenuAddSave( page, list, "No saved games", "Save from the pause menu.", VR_MA_NONE, VR_BTN_NONE, NULL );
-		VR_MenuAddSave( page, list, "Cancel", "Back to the menu.", VR_MA_BACK, VR_BTN_CANCEL, NULL );
+		VR_MenuAddSave( page, list, "Cancel", "", VR_MA_BACK, VR_BTN_CANCEL, NULL );
 	}
 
 	if( files )
