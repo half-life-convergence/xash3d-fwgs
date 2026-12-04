@@ -1407,16 +1407,23 @@ to it, like the HUD on the desktop.
 static qboolean vr_menu_panel_pass; // VR_DrawMenuPanel is drawing into the panel's swapchain
 
 /*
-VR_MenuWriteAlpha
+VR_MenuAlphaOnly
 
-The panel is drawn with alpha writes off (the backdrop's alpha stays);
-an opaque picture (a save's) turns them on, so the world doesn't show
-through it in the quad. The desktop window has no alpha to keep.
+The panel is drawn with alpha writes off (the backdrop's alpha stays).
+An opaque picture (a save's) fills its rectangle's alpha to 1 in an
+alpha-only pass afterwards, so the world doesn't show through it in the
+quad; the picture's own alpha (read back from the framebuffer with the
+screenshot) is not 1 everywhere. Returns false outside the panel pass:
+the desktop window has no alpha to fill.
 */
-void VR_MenuWriteAlpha( qboolean on )
+qboolean VR_MenuAlphaOnly( qboolean on )
 {
-	if( vr_menu_panel_pass )
-		vrgl.ColorMask( 1, 1, 1, on ? 1 : 0 );
+	if( !vr_menu_panel_pass )
+		return false;
+	if( on )
+		vrgl.ColorMask( 0, 0, 0, 1 );
+	else vrgl.ColorMask( 1, 1, 1, 0 );
+	return true;
 }
 
 static void VR_DrawMenuPanel( void )

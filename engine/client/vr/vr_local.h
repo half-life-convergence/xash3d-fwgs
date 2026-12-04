@@ -71,7 +71,7 @@ float VR_MenuDim( void );        // how dark the world is behind the menu, 0..1
 const XrPosef *VR_MenuPose( void ); // the panel's center in the play space
 qboolean VR_MenuBeam( XrVector3f *start, XrVector3f *end, qboolean *hit ); // the laser beam in the play space while the menu is up; hit: it ends on the panel
 void VR_MenuDraw( int vw, int vh ); // into a vw x vh viewport, renderer in 2D mode
-void VR_MenuWriteAlpha( qboolean on ); // while VR_MenuDraw draws the panel: opaque drawing (pictures) writes its alpha too
+qboolean VR_MenuAlphaOnly( qboolean on ); // while VR_MenuDraw draws the panel: draws write only alpha (to make a picture opaque); false elsewhere
 void VR_MenuInfo( void );        // for vr_info
 
 // vr_weaponmodels.c

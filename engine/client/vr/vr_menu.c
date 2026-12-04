@@ -2150,12 +2150,16 @@ void VR_MenuDraw( int vw, int vh )
 			int b = (int)( 255 * hover_in * vrm.fade );
 
 			// opaque, so the world doesn't show through it (it brightens
-			// up from black as it fades in)
-			VR_MenuWriteAlpha( true );
+			// up from black as it fades in): its colour replaces what's
+			// there, then the panel's alpha there is filled to 1
 			ref.dllFuncs.GL_SetRenderMode( kRenderNormal );
 			ref.dllFuncs.Color4ub( b, b, b, 255 );
 			ref.dllFuncs.R_DrawStretchPic( vrm.ox + x * vrm.sx, vrm.oy + y * vrm.sy, VR_MENU_SHOT_W * vrm.sx, VR_MENU_SHOT_H * vrm.sy, 0.0f, 0.0f, 1.0f, 1.0f, shot );
-			VR_MenuWriteAlpha( false );
+			if( VR_MenuAlphaOnly( true ))
+			{
+				ref.dllFuncs.FillRGBA( kRenderTransTexture, vrm.ox + x * vrm.sx, vrm.oy + y * vrm.sy, VR_MENU_SHOT_W * vrm.sx, VR_MENU_SHOT_H * vrm.sy, 0, 0, 0, 255 );
+				VR_MenuAlphaOnly( false );
+			}
 			VR_MenuFill( x - 4, y - 4, VR_MENU_SHOT_W + 8, 2, 160 );
 			VR_MenuFill( x - 4, y + VR_MENU_SHOT_H + 2, VR_MENU_SHOT_W + 8, 2, 160 );
 			VR_MenuFill( x - 4, y - 2, 2, VR_MENU_SHOT_H + 4, 160 );
