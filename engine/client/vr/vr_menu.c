@@ -488,7 +488,10 @@ static void VR_MenuSetOpen( qboolean open, qboolean sound )
 
 	if( open )
 	{
-		VR_PoseAhead( VR_MENU_DISTANCE, VR_MENU_DROP, &vrm.pose );
+		// the main menu faces the scene's chosen view, the pause menu the head
+		if( vrm.main )
+			VR_PoseForward( VR_MENU_DISTANCE, VR_MENU_DROP, &vrm.pose );
+		else VR_PoseAhead( VR_MENU_DISTANCE, VR_MENU_DROP, &vrm.pose );
 		// a trigger already held doesn't click
 		vrm.trigger_down = true;
 	}
@@ -1074,6 +1077,10 @@ void VR_MenuInfo( void )
 		vrm.hover >= 0 ? vr_menu_pages[vrm.page].items[vrm.hover].label : "nothing",
 		vrm.cursor_valid ? "on the panel at" : "off the panel, last", vrm.cursor_x, vrm.cursor_y, VR_MenuDim( ),
 		vrm.hold_fire ? ", holding fire until the trigger is let go" : "" );
+	if( vrm.open )
+		Con_Printf( "VR: menu panel at %.2f %.2f %.2f (play space, m), facing yaw %.0f (0 = the play space's forward)\n",
+			vrm.pose.position.x, vrm.pose.position.y, vrm.pose.position.z,
+			RAD2DEG( 2.0f * atan2f( vrm.pose.orientation.y, vrm.pose.orientation.w )));
 	if( vrm.open && vrm.beam_valid )
 		Con_Printf( "VR: laser beam from %.2f %.2f %.2f to %.2f %.2f %.2f (play space, m), %.2f m long, %s\n",
 			vrm.beam_start.x, vrm.beam_start.y, vrm.beam_start.z, vrm.beam_end.x, vrm.beam_end.y, vrm.beam_end.z,

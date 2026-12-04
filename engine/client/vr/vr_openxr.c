@@ -3471,13 +3471,16 @@ void VR_PollEvents( void )
 }
 
 /*
-VR_PoseAhead
+VR_PoseAhead, VR_PoseForward
 
-A pose distance metres in front of where the head faces, level, drop
-metres below eye height, turned toward the head. Quads put there stay at
-that spot in the room, so looking around behaves like the real world.
+A pose distance metres in front of the head, level, drop metres below
+eye height, turned toward the head. Quads put there stay at that spot in
+the room, so looking around behaves like the real world. VR_PoseAhead
+goes where the head faces; VR_PoseForward goes along the play space's
+forward, which is where the player's body faces in the game (a menu
+scene's chosen view), whichever way the head happens to look.
 */
-void VR_PoseAhead( float distance, float drop, XrPosef *out )
+static void VR_PoseInFront( float distance, float drop, qboolean head_facing, XrPosef *out )
 {
 	static const XrVector3f xr_forward = { 0.0f, 0.0f, -1.0f };
 	XrVector3f head = { 0.0f, 1.6f, 0.0f }, f = { 0.0f, 0.0f, -1.0f }, axis;
@@ -3489,12 +3492,15 @@ void VR_PoseAhead( float distance, float drop, XrPosef *out )
 		head.y = ( vr.views[0].pose.position.y + vr.views[1].pose.position.y ) * 0.5f;
 		head.z = ( vr.views[0].pose.position.z + vr.views[1].pose.position.z ) * 0.5f;
 
-		VR_RotateVector( &vr.views[0].pose.orientation, &xr_forward, &axis );
-		len = sqrtf( axis.x * axis.x + axis.z * axis.z );
-		if( len > 0.001f )
+		if( head_facing )
 		{
-			f.x = axis.x / len;
-			f.z = axis.z / len;
+			VR_RotateVector( &vr.views[0].pose.orientation, &xr_forward, &axis );
+			len = sqrtf( axis.x * axis.x + axis.z * axis.z );
+			if( len > 0.001f )
+			{
+				f.x = axis.x / len;
+				f.z = axis.z / len;
+			}
 		}
 	}
 
@@ -3508,6 +3514,16 @@ void VR_PoseAhead( float distance, float drop, XrPosef *out )
 	out->orientation.y = sinf( theta * 0.5f );
 	out->orientation.z = 0.0f;
 	out->orientation.w = cosf( theta * 0.5f );
+}
+
+void VR_PoseAhead( float distance, float drop, XrPosef *out )
+{
+	VR_PoseInFront( distance, drop, true, out );
+}
+
+void VR_PoseForward( float distance, float drop, XrPosef *out )
+{
+	VR_PoseInFront( distance, drop, false, out );
 }
 
 /*
