@@ -258,8 +258,10 @@ static const vr_menu_option_t vr_opt_autocrouch = VR_OPT_ONOFF( "vr_autocrouch" 
 
 /*
 Button descriptions read as in Half-Life's own menu (mainui's strings and
-resource/gameui_english.txt). Buttons it shows none for get "". Only what
-the original doesn't have (Game options, the setting rows, the save rows)
+resource/gameui_english.txt), changed only where they don't fit our menus
+(keyboard and mouse, screen modes, where Done leads). Buttons it shows
+none for get "". Only what the original doesn't have (Game options, the
+setting rows, the save rows)
 is described in our own words.
 */
 #define VR_HELP_CONFIG  "Change game settings, configure controls"
@@ -271,7 +273,7 @@ static const vr_menu_item_t vr_menu_main_items[] =
 {
 	{ "Resume game", "Return to game.", VR_MA_RESUME, VR_BTN_RESUME },
 	{ "Save game", VR_HELP_SAVE, VR_MA_PAGE, VR_BTN_SAVEGAME, VR_PAGE_SAVE },
-	{ "Load game", "Select a saved game in the list below, then press 'Load game'.", VR_MA_PAGE, VR_BTN_LOADGAME, VR_PAGE_LOAD },
+	{ "Load game", "Select a saved game in the list below to load it.", VR_MA_PAGE, VR_BTN_LOADGAME, VR_PAGE_LOAD },
 	{ "Configuration", VR_HELP_CONFIG, VR_MA_PAGE, VR_BTN_CONFIG, VR_PAGE_CONFIG },
 	{ "Quit", VR_HELP_QUIT, VR_MA_QUIT, VR_BTN_QUIT },
 };
@@ -309,11 +311,11 @@ static const vr_menu_item_t vr_menu_mainquit_items[] =
 // Half-Life's Configuration menu
 static const vr_menu_item_t vr_menu_config_items[] =
 {
-	{ "Controls", "Change keyboard and mouse settings", VR_MA_PAGE, VR_BTN_CONTROLS, VR_PAGE_CONTROLS },
-	{ "Audio", "Change sound volume and quality", VR_MA_PAGE, VR_BTN_AUDIO, VR_PAGE_AUDIO },
-	{ "Video", "Change screen size, video mode and gamma", VR_MA_PAGE, VR_BTN_VIDEO, VR_PAGE_VIDEO },
+	{ "Controls", "Change turning, movement and crouch settings", VR_MA_PAGE, VR_BTN_CONTROLS, VR_PAGE_CONTROLS },
+	{ "Audio", "Change sound and music volume", VR_MA_PAGE, VR_BTN_AUDIO, VR_PAGE_AUDIO },
+	{ "Video", "Change resolution, anti-aliasing and desktop view", VR_MA_PAGE, VR_BTN_VIDEO, VR_PAGE_VIDEO },
 	{ "Game options", "Reloading, recoil, room scale and comfort.", VR_MA_PAGE, VR_BTN_GAMEOPTIONS, VR_PAGE_GAME },
-	{ "Done", VR_HELP_TO_MAIN, VR_MA_BACK, VR_BTN_DONE },
+	{ "Done", "Go back to the previous menu", VR_MA_BACK, VR_BTN_DONE },
 };
 
 static const vr_menu_item_t vr_menu_controls_items[] =
