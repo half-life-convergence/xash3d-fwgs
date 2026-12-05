@@ -4077,7 +4077,10 @@ static void VR_UpdateTransition( void )
 			VR_PlacePanel( );
 		Con_Printf( "VR: loading, the headset shows the loading panel\n" );
 		VR_SetTransition( VR_TRANSITION_LOADING, now );
-		vr.load_fade = 0.0f;
+		// black from here until the fade-in: the eyes drawn under the panel
+		// in HOLD are the ones the first FADEIN frame submits (the state
+		// changes after they're drawn), so they must already be faded out
+		vr.load_fade = vr_loadfade.value > 0.0f ? 1.0f : 0.0f;
 		return;
 	}
 
