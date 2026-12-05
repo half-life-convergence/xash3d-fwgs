@@ -319,6 +319,8 @@ static struct
 	float    beam_alpha[2]; // 0..1, fades in as the hand points toward the panel
 	vec3_t   beam_start[2], beam_end[2];
 	qboolean in_eye_pass; // an eye is being drawn right now
+	qboolean in_desktop_pass; // the vr_mirror 1 desktop pass is being drawn right now
+	vec3_t   desktop_origin; // ...from here
 	vec3_t   eye_origin; // ... from here
 
 	uint32_t frames; // frames submitted since the session began
@@ -1937,7 +1939,8 @@ static void VR_UpdateBeam( const ref_viewpass_t *rvp, const vec3_t head )
 VR_DrawTransparent
 
 The laser beams, one per hand: thin additive strips in the HUD's orange
-from the controller toward the panel, turned to face the eye being drawn.
+from the controller toward the panel, turned to face the camera drawn (an
+eye, or the vr_mirror 1 desktop pass, VR_DesktopPassBegin).
 They're depth tested, so walls hide them, and the panel (a quad layer
 over the eyes) covers their ends; the crosses on the panel show where
 they land. A beam that misses fades out along its length, and a whole
@@ -1945,11 +1948,14 @@ beam fades in as its hand turns toward the panel (VR_MenuPointer).
 */
 void VR_DrawTransparent( void )
 {
-	vec3_t dir, to_eye, side, a, b, c, d;
+	vec3_t dir, to_eye, side, a, b, c, d, camera;
 	int white, hand;
 
-	if( !vr.in_eye_pass || ( !vr.beam_valid[0] && !vr.beam_valid[1] ))
+	if(( !vr.in_eye_pass && !vr.in_desktop_pass ) || ( !vr.beam_valid[0] && !vr.beam_valid[1] ))
 		return;
+
+	// each strip turns to the camera drawn: the eye, or the desktop pass's
+	VectorCopy( vr.in_eye_pass ? vr.eye_origin : vr.desktop_origin, camera );
 
 	white = ref.dllFuncs.GL_FindTexture( REF_WHITE_TEXTURE );
 	if( !white )
@@ -1967,7 +1973,7 @@ void VR_DrawTransparent( void )
 			continue;
 
 		VectorSubtract( vr.beam_end[hand], vr.beam_start[hand], dir );
-		VectorSubtract( vr.eye_origin, vr.beam_start[hand], to_eye );
+		VectorSubtract( camera, vr.beam_start[hand], to_eye );
 		CrossProduct( dir, to_eye, side );
 		if( VectorNormalizeLength( side ) < 0.0001f )
 			continue; // looking straight down the beam
@@ -3395,9 +3401,33 @@ static int VR_ViewmodelFlags( void )
 	return flags;
 }
 
-int VR_DesktopPassFlags( void )
+int VR_DesktopPassBegin( const ref_viewpass_t *rvp )
 {
+	vr.in_desktop_pass = true;
+	VectorCopy( rvp->vieworigin, vr.desktop_origin );
 	return RF_REPEAT_PASS | VR_ViewmodelFlags( );
+}
+
+/*
+VR_DesktopPassEnd
+
+The vr_mirror 1 desktop pass is drawn: darken it like VR_DrawFade darkens
+the eyes, so the monitor shows the world dimmed behind the menu and
+fading around loads as the headset does. Over the pass's viewport only,
+before the HUD and menus are drawn on top.
+*/
+void VR_DesktopPassEnd( const ref_viewpass_t *rvp )
+{
+	float fade = Q_max( Q_max( vr.fade, vr.load_fade ), VR_MenuDim( ));
+
+	vr.in_desktop_pass = false;
+	if( fade <= 0.0f || rvp->viewport[2] <= 0 || rvp->viewport[3] <= 0 )
+		return;
+
+	ref.dllFuncs.R_Set2DMode( true ); // binds the window and its viewport
+	vrgl.Disable( VR_GL_ALPHA_TEST );
+	ref.dllFuncs.FillRGBA( kRenderTransTexture, rvp->viewport[0], rvp->viewport[1], rvp->viewport[2], rvp->viewport[3], 0, 0, 0, (byte)( fade * 255.0f ));
+	ref.dllFuncs.R_Set2DMode( false );
 }
 
 /*

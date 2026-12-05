@@ -447,8 +447,10 @@ void V_RenderView( void )
 			else
 			{
 				if( eyes == VR_EYES_RENDERED )
-					SetBits( rvp.flags, VR_DesktopPassFlags( ));
+					SetBits( rvp.flags, VR_DesktopPassBegin( &rvp ));
 				GL_RenderFrame( &rvp );
+				if( eyes == VR_EYES_RENDERED )
+					VR_DesktopPassEnd( &rvp );
 			}
 		}
 

@@ -308,7 +308,7 @@ static void pfnDrawTransparentTriangles( void )
 {
 	clgame.dllFuncs.pfnDrawTransparentTriangles();
 #if XASH_OPENXR
-	VR_DrawTransparent(); // the menu's laser beam, eye passes only
+	VR_DrawTransparent(); // the menu's laser beams, eye passes and the vr_mirror 1 desktop pass
 #endif
 }
 

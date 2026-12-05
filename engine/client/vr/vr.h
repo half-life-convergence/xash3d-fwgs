@@ -127,8 +127,12 @@ void VR_DrawTransparent( void );
 // the world even though Half-Life's menu is active
 qboolean VR_MainMenuOverWorld( void );
 
-// extra ref_viewpass_t flags for the desktop pass of a frame whose eyes were drawn
-int VR_DesktopPassFlags( void );
+// around the desktop pass of a frame whose eyes were drawn (vr_mirror 1):
+// Begin returns its extra ref_viewpass_t flags, and the laser beams are
+// drawn in it facing its camera; End darkens it like the eyes (the menu's
+// dimming, the fades), before the HUD goes on
+int VR_DesktopPassBegin( const struct ref_viewpass_s *rvp );
+void VR_DesktopPassEnd( const struct ref_viewpass_s *rvp );
 
 #endif // XASH_OPENXR
 
