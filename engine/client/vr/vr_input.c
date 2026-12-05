@@ -288,19 +288,15 @@ static void VR_SuggestBindings( void )
 }
 
 /*
-VR_InitInput
+VR_RegisterInput, VR_InitInput
 
-One action set with the card's actions, suggested bindings for the
+VR_RegisterInput registers the cvars and commands, once. VR_InitInput
+makes one action set with the card's actions, suggested bindings for the
 common controllers, attached to the session. Attaching can only happen
 once per session, so every action exists from the start.
 */
-qboolean VR_InitInput( void )
+void VR_RegisterInput( void )
 {
-	XrActionSetCreateInfo set_info = { XR_TYPE_ACTION_SET_CREATE_INFO };
-	XrSessionActionSetsAttachInfo attach = { XR_TYPE_SESSION_ACTION_SETS_ATTACH_INFO };
-	XrResult result;
-	int i;
-
 	Cvar_RegisterVariable( &vr_turnmode );
 	Cvar_RegisterVariable( &vr_snapturn );
 	Cvar_RegisterVariable( &vr_turnspeed );
@@ -318,6 +314,15 @@ qboolean VR_InitInput( void )
 	Cvar_RegisterVariable( &vr_aim_x );
 	Cvar_RegisterVariable( &vr_aim_y );
 	Cvar_RegisterVariable( &vr_aim_z );
+}
+
+// every session start (VR_Start can run again after the headset went away)
+qboolean VR_InitInput( void )
+{
+	XrActionSetCreateInfo set_info = { XR_TYPE_ACTION_SET_CREATE_INFO };
+	XrSessionActionSetsAttachInfo attach = { XR_TYPE_SESSION_ACTION_SETS_ATTACH_INFO };
+	XrResult result;
+	int i;
 
 	if( !VR_LoadInputProcs( ))
 		return false;

@@ -93,6 +93,16 @@ typedef unsigned char vr_GLboolean;
 #define VR_GL_ALPHA_TEST                0x0BC0
 #define VR_GL_MAX_SAMPLES               0x8D57
 #define VR_GL_NEAREST                   0x2600
+#define VR_GL_TEXTURE_BINDING_2D        0x8069
+#define VR_GL_RGBA                      0x1908
+#define VR_GL_UNSIGNED_BYTE             0x1401
+#define VR_GL_TEXTURE_MAG_FILTER        0x2800
+#define VR_GL_TEXTURE_MIN_FILTER        0x2801
+#define VR_GL_TEXTURE_WRAP_S            0x2802
+#define VR_GL_TEXTURE_WRAP_T            0x2803
+#define VR_GL_CLAMP_TO_EDGE             0x812F
+#define VR_GL_ONE                       1
+#define VR_GL_ONE_MINUS_SRC_ALPHA       0x0303
 
 static struct
 {
@@ -116,7 +126,36 @@ static struct
 	void (APIENTRY *Viewport)( vr_GLint x, vr_GLint y, int width, int height );
 	void (APIENTRY *RenderbufferStorageMultisample)( vr_GLenum target, int samples, vr_GLenum format, int width, int height );
 	void (APIENTRY *ColorMask)( vr_GLboolean r, vr_GLboolean g, vr_GLboolean b, vr_GLboolean a );
+	void (APIENTRY *GenTextures)( int n, vr_GLuint *ids );
+	void (APIENTRY *DeleteTextures)( int n, const vr_GLuint *ids );
+	void (APIENTRY *BindTexture)( vr_GLenum target, vr_GLuint id );
+	void (APIENTRY *TexImage2D)( vr_GLenum target, vr_GLint level, vr_GLint internalformat, int width, int height, vr_GLint border, vr_GLenum format, vr_GLenum type, const void *pixels );
+	void (APIENTRY *TexParameteri)( vr_GLenum target, vr_GLenum pname, vr_GLint param );
+	void (APIENTRY *CopyTexSubImage2D)( vr_GLenum target, vr_GLint level, vr_GLint xoffset, vr_GLint yoffset, vr_GLint x, vr_GLint y, int width, int height );
+	void (APIENTRY *BlendFunc)( vr_GLenum sfactor, vr_GLenum dfactor );
 } vrgl;
+
+// a camera the desktop window was drawn from, so the panels (quad layers,
+// which never show up in the eye images) can be drawn into it where the
+// headset shows them, see VR_DrawMirrorPanel
+typedef struct
+{
+	vec3_t origin, forward, right, up; // in the same space as the points drawn with it
+	float  tan[4]; // the window rectangle's edges: tangents left, right, down, up (left and down negative)
+	float  rect[4]; // that rectangle in the window: x, y from the top, width, height
+	float  near_dist; // points closer than this along forward aren't drawn
+} vr_mirror_cam_t;
+
+// what vr.mirror_tex holds
+enum
+{
+	VR_MIRROR_NONE = 0,
+	VR_MIRROR_MENU,
+	VR_MIRROR_LOADING,
+};
+
+#define VR_RETRY_SECONDS 5.0 // between attempts to start OpenXR while there's no headset
+
 
 static const dllfunc_t openxr_loader_funcs[] =
 {
@@ -267,6 +306,13 @@ static struct
 	// the pause menu's panel (vr_menu.c draws it into panel_swapchain), submitted over the eyes
 	qboolean menu_drawn; // the menu's image holds this opening's menu
 
+	// the panels on the desktop window, see VR_DrawMirrorPanel
+	vr_GLuint       mirror_tex; // a copy of the panel swapchain's latest image
+	int             mirror_content; // what it holds, VR_MIRROR_*
+	qboolean        mirror_valid; // this frame's eyes set the two below
+	vr_mirror_cam_t mirror_cam; // the desktop window's view this frame, in the world
+	vec3_t          mirror_menu[4]; // the menu panel's corners in the world: top left, top right, bottom left, bottom right
+
 	// the menu's laser beams in the world, this frame, per hand, see VR_DrawTransparent
 	qboolean beam_valid[2];
 	qboolean beam_hit[2]; // ends on the panel
@@ -308,6 +354,14 @@ static struct
 
 // Half-Life units are close to inches: the player is 72 units tall and
 // his eyes are 64 units above his feet
+// VR builds are VR only: without a session the window shows the waiting
+// screen, and VR_Start tries again every VR_RETRY_SECONDS. Kept outside
+// vr, which VR_Shutdown clears.
+static qboolean vr_registered; // VR_Init ran: cvars and commands exist, starting may be retried
+static double   vr_retry_time; // Platform_DoubleTime of the next VR_Start
+static qboolean vr_lost; // a running session went away: the game waits paused for the headset
+static qboolean vr_desktop_input; // -dev: keyboard, mouse and gamepad still work (VR_BlocksDesktopInput)
+
 static CVAR_DEFINE_AUTO( vr_worldscale, "39.37", FCVAR_ARCHIVE, "game units per real metre for head tracking" );
 static CVAR_DEFINE_AUTO( vr_heightoffset, "0", FCVAR_ARCHIVE, "metres added to the tracked head height (seated play, SteamVR null driver which sits on the floor)" );
 static CVAR_DEFINE_AUTO( vr_mirror, "0", FCVAR_ARCHIVE, "desktop window in VR: 0 = copy of the left eye (fast), 1 = full desktop render (third world pass, for streaming)" );
@@ -709,6 +763,13 @@ static qboolean VR_LoadGL( void )
 		{ "glViewport", (void **)&vrgl.Viewport },
 		{ "glRenderbufferStorageMultisample", (void **)&vrgl.RenderbufferStorageMultisample },
 		{ "glColorMask", (void **)&vrgl.ColorMask },
+		{ "glGenTextures", (void **)&vrgl.GenTextures },
+		{ "glDeleteTextures", (void **)&vrgl.DeleteTextures },
+		{ "glBindTexture", (void **)&vrgl.BindTexture },
+		{ "glTexImage2D", (void **)&vrgl.TexImage2D },
+		{ "glTexParameteri", (void **)&vrgl.TexParameteri },
+		{ "glCopyTexSubImage2D", (void **)&vrgl.CopyTexSubImage2D },
+		{ "glBlendFunc", (void **)&vrgl.BlendFunc },
 	};
 	size_t i;
 
@@ -954,11 +1015,31 @@ static void VR_CreatePanel( void )
 	// draws quad layers as overlays) kept showing the loading panel over
 	// the menu when the menu followed it, flickering between the two
 	VR_CreateQuadSwapchain( "panel", VR_PANEL_WIDTH, VR_PANEL_HEIGHT, &vr.panel_swapchain, &vr.panel_images, &vr.panel_num_images );
+
+	// the desktop window's copy of it (VR_CopyPanelToMirror)
+	{
+		vr_GLint prev = 0;
+
+		vrgl.GetIntegerv( VR_GL_TEXTURE_BINDING_2D, &prev );
+		vrgl.GenTextures( 1, &vr.mirror_tex );
+		vrgl.BindTexture( VR_GL_TEXTURE_2D, vr.mirror_tex );
+		vrgl.TexImage2D( VR_GL_TEXTURE_2D, 0, VR_GL_RGBA8, VR_PANEL_WIDTH, VR_PANEL_HEIGHT, 0, VR_GL_RGBA, VR_GL_UNSIGNED_BYTE, NULL );
+		vrgl.TexParameteri( VR_GL_TEXTURE_2D, VR_GL_TEXTURE_MIN_FILTER, VR_GL_LINEAR );
+		vrgl.TexParameteri( VR_GL_TEXTURE_2D, VR_GL_TEXTURE_MAG_FILTER, VR_GL_LINEAR );
+		vrgl.TexParameteri( VR_GL_TEXTURE_2D, VR_GL_TEXTURE_WRAP_S, VR_GL_CLAMP_TO_EDGE );
+		vrgl.TexParameteri( VR_GL_TEXTURE_2D, VR_GL_TEXTURE_WRAP_T, VR_GL_CLAMP_TO_EDGE );
+		vrgl.BindTexture( VR_GL_TEXTURE_2D, (vr_GLuint)prev );
+		vr.mirror_content = VR_MIRROR_NONE;
+	}
 }
 
 static void VR_DestroyPanel( void )
 {
 	VR_DestroyQuadSwapchain( &vr.panel_swapchain, &vr.panel_images, &vr.panel_num_images );
+	if( vr.mirror_tex && vrgl.DeleteTextures )
+		vrgl.DeleteTextures( 1, &vr.mirror_tex );
+	vr.mirror_tex = 0;
+	vr.mirror_content = VR_MIRROR_NONE;
 	vr.panel_valid = false;
 	vr.menu_drawn = false;
 }
@@ -1408,6 +1489,182 @@ to it, like the HUD on the desktop.
 static qboolean vr_menu_panel_pass; // VR_DrawMenuPanel is drawing into the panel's swapchain
 
 /*
+VR_CopyPanelToMirror
+
+The panel swapchain image just drawn (attached to vr.fbo, bound for
+reading) into vr.mirror_tex, for the desktop window. One GPU copy, no
+wait: the runtime's image can't be read once it's released.
+*/
+static void VR_CopyPanelToMirror( int content )
+{
+	vr_GLint prev = 0;
+
+	if( !vr.mirror_tex )
+		return;
+
+	vrgl.GetIntegerv( VR_GL_TEXTURE_BINDING_2D, &prev );
+	vrgl.BindTexture( VR_GL_TEXTURE_2D, vr.mirror_tex );
+	vrgl.CopyTexSubImage2D( VR_GL_TEXTURE_2D, 0, 0, 0, 0, 0, VR_PANEL_WIDTH, VR_PANEL_HEIGHT );
+	vrgl.BindTexture( VR_GL_TEXTURE_2D, (vr_GLuint)prev );
+	vr.mirror_content = content;
+}
+
+// a panel's corners in the play space: top left, top right, bottom left, bottom right
+static void VR_PanelCorners( const XrPosef *pose, float width, float height, vec3_t out[4] )
+{
+	static const XrVector3f xr_right = { 1.0f, 0.0f, 0.0f }, xr_up = { 0.0f, 1.0f, 0.0f };
+	XrVector3f r, u;
+	int i;
+
+	VR_RotateVector( &pose->orientation, &xr_right, &r );
+	VR_RotateVector( &pose->orientation, &xr_up, &u );
+
+	for( i = 0; i < 4; i++ )
+	{
+		float x = ( i & 1 ) ? width * 0.5f : width * -0.5f;
+		float y = ( i & 2 ) ? height * -0.5f : height * 0.5f;
+
+		out[i][0] = pose->position.x + r.x * x + u.x * y;
+		out[i][1] = pose->position.y + r.y * x + u.y * y;
+		out[i][2] = pose->position.z + r.z * x + u.z * y;
+	}
+}
+
+/*
+VR_CropTangents
+
+An eye's view tangents, cropped to what a w x h window shows of it: the
+same centered crop as VR_MirrorEye (pixels are even steps in tangent).
+*/
+static void VR_CropTangents( const XrFovf *fov, float w, float h, float tan[4] )
+{
+	float l = tanf( fov->angleLeft ), r = tanf( fov->angleRight );
+	float d = tanf( fov->angleDown ), u = tanf( fov->angleUp );
+	float fx = 1.0f, fy = 1.0f, mx = ( l + r ) * 0.5f, my = ( d + u ) * 0.5f;
+
+	if( vr.eye_width > 0 && vr.eye_height > 0 && h > 0.0f )
+	{
+		if( w / h > (float)vr.eye_width / vr.eye_height )
+			fy = ( vr.eye_width * h / w ) / vr.eye_height; // the window is wider: full width
+		else fx = ( vr.eye_height * w / h ) / vr.eye_width; // taller: full height
+	}
+
+	tan[0] = mx - ( r - l ) * 0.5f * fx;
+	tan[1] = mx + ( r - l ) * 0.5f * fx;
+	tan[2] = my - ( u - d ) * 0.5f * fy;
+	tan[3] = my + ( u - d ) * 0.5f * fy;
+}
+
+// the left eye in the play space, filling a w x h window
+static void VR_PlayMirrorCamera( float w, float h, vr_mirror_cam_t *cam )
+{
+	static const XrVector3f xr_forward = { 0.0f, 0.0f, -1.0f }, xr_right = { 1.0f, 0.0f, 0.0f }, xr_up = { 0.0f, 1.0f, 0.0f };
+	const XrPosef *pose = &vr.views[0].pose;
+	XrVector3f v;
+
+	VectorSet( cam->origin, pose->position.x, pose->position.y, pose->position.z );
+	VR_RotateVector( &pose->orientation, &xr_forward, &v );
+	VectorSet( cam->forward, v.x, v.y, v.z );
+	VR_RotateVector( &pose->orientation, &xr_right, &v );
+	VectorSet( cam->right, v.x, v.y, v.z );
+	VR_RotateVector( &pose->orientation, &xr_up, &v );
+	VectorSet( cam->up, v.x, v.y, v.z );
+	VR_CropTangents( &vr.views[0].fov, w, h, cam->tan );
+	cam->rect[0] = cam->rect[1] = 0.0f;
+	cam->rect[2] = w;
+	cam->rect[3] = h;
+	cam->near_dist = 0.05f; // metres
+}
+
+#define VR_MIRROR_GRID 8 // cells a side: each is drawn flat, small enough that the missing perspective doesn't show
+
+/*
+VR_DrawMirrorPanel
+
+Draws vr.mirror_tex (premultiplied, like the quad layer) into the desktop
+window as the panel with the given corners looks from the camera, so the
+window shows it floating where the headset does. The 2D TriAPI has no
+perspective, so the panel goes out as a grid of small flat cells. Cells
+reaching behind the camera are left out.
+*/
+static void VR_DrawMirrorPanel( const vr_mirror_cam_t *cam, const vec3_t corners[4] )
+{
+	float px[VR_MIRROR_GRID + 1][VR_MIRROR_GRID + 1], py[VR_MIRROR_GRID + 1][VR_MIRROR_GRID + 1];
+	qboolean front[VR_MIRROR_GRID + 1][VR_MIRROR_GRID + 1];
+	vr_GLint prev = 0;
+	int i, j, white;
+
+	if( !vr.mirror_tex || refState.width <= 0 || refState.height <= 0 )
+		return;
+	if( cam->tan[1] <= cam->tan[0] || cam->tan[3] <= cam->tan[2] )
+		return;
+
+	for( i = 0; i <= VR_MIRROR_GRID; i++ ) // rows, from the top
+	{
+		for( j = 0; j <= VR_MIRROR_GRID; j++ ) // columns, from the left
+		{
+			float a = (float)j / VR_MIRROR_GRID, b = (float)i / VR_MIRROR_GRID, z;
+			vec3_t top, bottom, p, d;
+
+			VectorLerp( corners[0], a, corners[1], top );
+			VectorLerp( corners[2], a, corners[3], bottom );
+			VectorLerp( top, b, bottom, p );
+			VectorSubtract( p, cam->origin, d );
+
+			z = DotProduct( d, cam->forward );
+			front[i][j] = z > cam->near_dist;
+			if( !front[i][j] )
+				continue;
+
+			px[i][j] = cam->rect[0] + ( DotProduct( d, cam->right ) / z - cam->tan[0] ) / ( cam->tan[1] - cam->tan[0] ) * cam->rect[2];
+			py[i][j] = cam->rect[1] + ( cam->tan[3] - DotProduct( d, cam->up ) / z ) / ( cam->tan[3] - cam->tan[2] ) * cam->rect[3];
+		}
+	}
+
+	white = ref.dllFuncs.GL_FindTexture( REF_WHITE_TEXTURE );
+
+	ref.dllFuncs.R_Set2DMode( true );
+	// the renderer remembers what it bound: bind through it first, then
+	// swap the GL texture under it and put its texture back afterwards
+	ref.dllFuncs.GL_Bind( XASH_TEXTURE0, white );
+	vrgl.GetIntegerv( VR_GL_TEXTURE_BINDING_2D, &prev );
+	vrgl.BindTexture( VR_GL_TEXTURE_2D, vr.mirror_tex );
+	vrgl.Disable( VR_GL_ALPHA_TEST );
+	ref.dllFuncs.TriRenderMode( kRenderTransAdd );
+	vrgl.BlendFunc( VR_GL_ONE, VR_GL_ONE_MINUS_SRC_ALPHA ); // premultiplied
+	ref.dllFuncs.CullFace( TRI_NONE );
+	ref.dllFuncs.Color4ub( 255, 255, 255, 255 );
+	ref.dllFuncs.Begin( TRI_QUADS );
+
+	for( i = 0; i < VR_MIRROR_GRID; i++ )
+	{
+		for( j = 0; j < VR_MIRROR_GRID; j++ )
+		{
+			static const int corner[4][2] = { { 0, 0 }, { 0, 1 }, { 1, 1 }, { 1, 0 } };
+			int k;
+
+			if( !front[i][j] || !front[i][j + 1] || !front[i + 1][j] || !front[i + 1][j + 1] )
+				continue;
+
+			for( k = 0; k < 4; k++ )
+			{
+				int r = i + corner[k][0], c = j + corner[k][1];
+
+				// the image's top row is its last (GL's origin is the bottom left)
+				gTriApi.TexCoord2f( (float)c / VR_MIRROR_GRID, 1.0f - (float)r / VR_MIRROR_GRID );
+				ref.dllFuncs.Vertex3f( px[r][c], py[r][c], 0.0f );
+			}
+		}
+	}
+
+	ref.dllFuncs.End( );
+	ref.dllFuncs.CullFace( TRI_FRONT );
+	ref.dllFuncs.TriRenderMode( kRenderNormal );
+	vrgl.BindTexture( VR_GL_TEXTURE_2D, (vr_GLuint)prev );
+	ref.dllFuncs.R_Set2DMode( false );
+}
+
+/*
 VR_MenuAlphaOnly
 
 The panel is drawn with alpha writes off (the backdrop's alpha stays).
@@ -1476,6 +1733,7 @@ static void VR_DrawMenuPanel( void )
 		VR_MenuDraw( VR_MENU_WIDTH, VR_MENU_HEIGHT );
 		vr_menu_panel_pass = false;
 		vrgl.ColorMask( 1, 1, 1, 1 );
+		VR_CopyPanelToMirror( VR_MIRROR_MENU );
 		vr.menu_drawn = true;
 		vr.panel_valid = false; // drawn over: the next load draws the panel again
 	}
@@ -1490,28 +1748,6 @@ static void VR_DrawMenuPanel( void )
 	vrgl.Viewport( 0, 0, refState.width, refState.height );
 	if( scissor ) vrgl.Enable( VR_GL_SCISSOR_TEST );
 	if( srgb ) vrgl.Enable( VR_GL_FRAMEBUFFER_SRGB );
-}
-
-/*
-VR_DrawDesktopMenu
-
-The desktop window shows the left eye, which has no quad layers in it:
-draw the menu over it too, so someone watching sees what the player does.
-*/
-static void VR_DrawDesktopMenu( void )
-{
-	qboolean scissor = vrgl.IsEnabled( VR_GL_SCISSOR_TEST );
-
-	if( refState.width <= 0 || refState.height <= 0 )
-		return;
-
-	if( scissor ) vrgl.Disable( VR_GL_SCISSOR_TEST );
-	ref.dllFuncs.R_Set2DMode( true ); // binds the screen and sets the window viewport
-	vrgl.Disable( VR_GL_ALPHA_TEST );
-	ref.dllFuncs.FillRGBA( kRenderTransTexture, 0, 0, refState.width, refState.height, 0, 0, 0, (byte)( VR_MENU_BACKDROP * 255.0f ));
-	VR_MenuDraw( refState.width, refState.height );
-	ref.dllFuncs.R_Set2DMode( false );
-	if( scissor ) vrgl.Enable( VR_GL_SCISSOR_TEST );
 }
 
 static void VR_DrawFade( void )
@@ -2810,6 +3046,54 @@ static void VR_MirrorEye( const ref_viewpass_t *rvp, vr_GLuint desktop_fbo )
 }
 
 /*
+VR_SetMirrorCamera
+
+Where this frame's desktop window looks from, in the world, and the menu
+panel's corners there, for VR_DrawMirrorPanel at the swap. With
+vr_mirror 0 the window is the left eye, cropped like VR_MirrorEye; with
+vr_mirror 1 it's the desktop pass's own camera.
+*/
+static void VR_SetMirrorCamera( const ref_viewpass_t *rvp, const ref_viewpass_t *left_eye, const vec3_t head )
+{
+	vr_mirror_cam_t *cam = &vr.mirror_cam;
+	vec3_t play[4];
+	int i;
+
+	cam->rect[0] = rvp->viewport[0];
+	cam->rect[1] = rvp->viewport[1]; // counts from the top
+	cam->rect[2] = rvp->viewport[2];
+	cam->rect[3] = rvp->viewport[3];
+	cam->near_dist = 1.0f; // units
+
+	if( vr_mirror.value )
+	{
+		float tx = tanf( DEG2RAD( rvp->fov_x ) * 0.5f ), ty = tanf( DEG2RAD( rvp->fov_y ) * 0.5f );
+
+		VectorCopy( rvp->vieworigin, cam->origin );
+		AngleVectors( rvp->viewangles, cam->forward, cam->right, cam->up );
+		cam->tan[0] = -tx;
+		cam->tan[1] = tx;
+		cam->tan[2] = -ty;
+		cam->tan[3] = ty;
+	}
+	else
+	{
+		VectorCopy( left_eye->vieworigin, cam->origin );
+		AngleVectors( left_eye->viewangles, cam->forward, cam->right, cam->up );
+		VR_CropTangents( &vr.views[0].fov, cam->rect[2], cam->rect[3], cam->tan );
+	}
+
+	VR_PanelCorners( VR_MenuPose( ), VR_MENU_METRES, VR_MENU_METRES * VR_MENU_HEIGHT / VR_MENU_WIDTH, play );
+	for( i = 0; i < 4; i++ )
+	{
+		XrVector3f p = { play[i][0], play[i][1], play[i][2] };
+
+		VR_PlayToWorld( rvp, head, &p, vr.mirror_menu[i] );
+	}
+	vr.mirror_valid = true;
+}
+
+/*
 VR_RenderEyes
 
 Draws the 3D view into both eye swapchain images, called by V_RenderView
@@ -2963,6 +3247,8 @@ static int VR_RenderEyesTimed( const ref_viewpass_t *rvp )
 				SetBits( eye_rvp.flags, RF_REPEAT_PASS );
 
 			VR_EyeView( rvp, &vr.views[eye].pose, head, eye_rvp.vieworigin, eye_rvp.viewangles );
+			if( eye == 0 )
+				VR_SetMirrorCamera( rvp, &eye_rvp, head );
 
 			// the laser beam is drawn in the eye passes only (VR_DrawTransparent)
 			VectorCopy( eye_rvp.vieworigin, vr.eye_origin );
@@ -3139,6 +3425,10 @@ qboolean VR_PausesGame( void )
 	if( VR_Unfocused( ))
 		return true;
 
+	// no headset (the waiting screen): the game waits for it
+	if( !vr.running && cls.state == ca_active )
+		return true;
+
 	// the VR pause menu pauses like Half-Life's own menu
 	return vr.initialized && cls.state == ca_active && VR_MenuOpen( ) && !VR_MainMenuOpen( );
 }
@@ -3178,8 +3468,9 @@ static void VR_DrawLoadingScreen( int vw, int vh )
 VR_DrawDesktopLoading
 
 While the headset shows the loading panel, the desktop window shows the
-same: in VR it's normally a copy of the left eye, which would stay on the
-last world frame and never show the game's loading screen.
+same: black, with the panel floating where the headset has it, seen from
+the left eye. In VR the window is normally a copy of the left eye, which
+would stay on the last world frame.
 */
 static void VR_DrawDesktopLoading( void )
 {
@@ -3190,9 +3481,57 @@ static void VR_DrawDesktopLoading( void )
 
 	if( scissor ) vrgl.Disable( VR_GL_SCISSOR_TEST ); // clears obey the scissor
 	ref.dllFuncs.R_Set2DMode( true ); // binds the screen and sets the window viewport
-	VR_DrawLoadingScreen( refState.width, refState.height );
+	vrgl.ClearColor( 0.0f, 0.0f, 0.0f, 1.0f );
+	vrgl.Clear( VR_GL_COLOR_BUFFER_BIT );
 	ref.dllFuncs.R_Set2DMode( false );
 	if( scissor ) vrgl.Enable( VR_GL_SCISSOR_TEST );
+
+	if( vr.views_valid && vr.mirror_content == VR_MIRROR_LOADING )
+	{
+		vr_mirror_cam_t cam;
+		vec3_t corners[4];
+
+		VR_PlayMirrorCamera( refState.width, refState.height, &cam );
+		VR_PanelCorners( &vr.panel_pose, VR_PANEL_METRES, VR_PANEL_METRES * VR_PANEL_HEIGHT / VR_PANEL_WIDTH, corners );
+		VR_DrawMirrorPanel( &cam, corners );
+	}
+}
+
+/*
+VR_DrawWaitingScreen
+
+No running session: the desktop window shows only this, over whatever the
+engine drew. With -dev an open console stays visible instead.
+*/
+static void VR_DrawWaitingScreen( void )
+{
+	const char *lines[3];
+	int count = 0;
+
+	if( refState.width <= 0 || refState.height <= 0 || cls.key_dest == key_console )
+		return;
+
+	if( vr.initialized )
+	{
+		lines[count++] = "HEADSET FOUND";
+		lines[count++] = "Put on your headset to start.";
+	}
+	else if( vr_lost )
+	{
+		lines[count++] = "THE HEADSET WAS DISCONNECTED";
+		lines[count++] = "The game is paused.";
+		lines[count++] = "Start SteamVR and connect your headset.";
+	}
+	else
+	{
+		lines[count++] = "A VR HEADSET IS NEEDED";
+		lines[count++] = "Start SteamVR and connect your headset.";
+	}
+
+	ref.dllFuncs.R_Set2DMode( true );
+	ref.dllFuncs.FillRGBA( kRenderTransTexture, 0, 0, refState.width, refState.height, 0, 0, 0, 255 );
+	VR_MenuDrawMessage( refState.width, refState.height, lines, count );
+	ref.dllFuncs.R_Set2DMode( false );
 }
 
 /*
@@ -3238,6 +3577,7 @@ static void VR_DrawPanel( void )
 	{
 		vrgl.Viewport( 0, 0, VR_PANEL_WIDTH, VR_PANEL_HEIGHT );
 		VR_DrawLoadingScreen( VR_PANEL_WIDTH, VR_PANEL_HEIGHT );
+		VR_CopyPanelToMirror( VR_MIRROR_LOADING );
 		vr.panel_valid = true;
 	}
 
@@ -3263,8 +3603,8 @@ static void VR_CopyDesktop( void )
 	{
 		// while the headset shows the loading panel (loading, and the hold
 		// after it) the desktop shows the same, never the head-locked copy
+		VR_DrawPanel( ); // first: the desktop draws the copy it leaves
 		VR_DrawDesktopLoading( );
-		VR_DrawPanel( );
 		return;
 	}
 
@@ -3334,12 +3674,21 @@ static void VR_CopyDesktop( void )
 
 void VR_CopyDesktopToEyes( void )
 {
+	// no headset: the window shows nothing of the game
+	if( !vr.running )
+	{
+		VR_DrawWaitingScreen( );
+		return;
+	}
+
 	VR_CopyDesktop( );
 
-	// after any copy, so the eyes never get a head-locked menu: the
-	// headset has the menu's own panel in the room
-	if( VR_MenuOpen( ))
-		VR_DrawDesktopMenu( );
+	// after any copy, so the eyes never get the menu: the headset has the
+	// menu's own panel in the room, and the window gets it drawn where the
+	// headset shows it
+	if( VR_MenuOpen( ) && vr.mirror_valid && vr.menu_drawn && vr.mirror_content == VR_MIRROR_MENU )
+		VR_DrawMirrorPanel( &vr.mirror_cam, (const vec3_t *)vr.mirror_menu );
+	vr.mirror_valid = false;
 }
 
 static void VR_PrintHitches( void );
@@ -3395,6 +3744,7 @@ static void VR_BeginSession( void )
 	}
 
 	vr.running = true;
+	vr_lost = false;
 	vr.frames = vr.frames_rendered = vr.frames_copied = vr.frames_panel = 0;
 	vr.wait_total = vr.wait_max = 0.0;
 	vr.step_jitter_total = vr.step_jitter_max = 0.0;
@@ -3462,6 +3812,17 @@ static void VR_DestroySession( void )
 	vr.session_state = XR_SESSION_STATE_UNKNOWN;
 }
 
+// the session went away while the game runs: everything goes, and VR_Start
+// tries again from VR_PollEvents
+static void VR_Lose( void )
+{
+	VR_Shutdown( );
+	vr_lost = true;
+	vr_retry_time = Platform_DoubleTime( ) + VR_RETRY_SECONDS;
+}
+
+static void VR_Start( void );
+
 static void VR_HandleSessionState( const XrEventDataSessionStateChanged *ev )
 {
 	vr.session_state = ev->state;
@@ -3477,9 +3838,10 @@ static void VR_HandleSessionState( const XrEventDataSessionStateChanged *ev )
 		break;
 	case XR_SESSION_STATE_EXITING:
 	case XR_SESSION_STATE_LOSS_PENDING:
-		// the runtime is going away or asked us to quit VR, go back to desktop
-		Con_Printf( "VR: session ended by the runtime (%s), VR disabled\n", VR_SessionStateString( ev->state ));
-		VR_Shutdown( );
+		// the runtime is going away or asked us to quit VR: wait for it
+		// to come back, paused on the waiting screen
+		Con_Printf( "VR: session ended by the runtime (%s), waiting for the headset\n", VR_SessionStateString( ev->state ));
+		VR_Lose( );
 		break;
 	default:
 		break;
@@ -3491,7 +3853,12 @@ void VR_PollEvents( void )
 	XrEventDataBuffer ev;
 
 	if( !vr.initialized )
+	{
+		// no headset yet, or it went away: try again now and then
+		if( vr_registered && Platform_DoubleTime( ) >= vr_retry_time )
+			VR_Start( );
 		return;
+	}
 
 	// non-blocking, drains whatever the runtime queued since last frame
 	while( vr.instance != XR_NULL_HANDLE )
@@ -3508,8 +3875,8 @@ void VR_PollEvents( void )
 			VR_HandleSessionState( (const XrEventDataSessionStateChanged *)&ev );
 			break;
 		case XR_TYPE_EVENT_DATA_INSTANCE_LOSS_PENDING:
-			Con_Printf( "VR: OpenXR runtime is shutting down, VR disabled\n" );
-			VR_Shutdown( );
+			Con_Printf( "VR: OpenXR runtime is shutting down, waiting for the headset\n" );
+			VR_Lose( );
 			break;
 		case XR_TYPE_EVENT_DATA_INTERACTION_PROFILE_CHANGED:
 			VR_InputProfileChanged( );
@@ -4036,7 +4403,7 @@ static void VR_Info_f( void )
 {
 	if( !vr.initialized )
 	{
-		Con_Printf( "VR: not active (started with -novr, or OpenXR failed to start, see the log)\n" );
+		Con_Printf( "VR: not active: no headset yet (OpenXR failed to start, see the log), trying again every %.0f s\n", VR_RETRY_SECONDS );
 		return;
 	}
 
@@ -4211,24 +4578,44 @@ void VR_Init( void )
 	Cvar_RegisterVariable( &vr_debug_unfocused );
 	Cmd_AddCommand( "vr_recenter", VR_Recenter_f, "put the player back under the real head" );
 	Cmd_AddCommand( "vr_calibrate", VR_Calibrate_f, "stand or sit normally and run it: sets vr_heightoffset so your head is at the game's eye height" );
+	VR_RegisterInput( );
 
-	if( Sys_CheckParm( "-novr" ))
-		return;
+	vr_desktop_input = Sys_CheckParm( "-dev" ) != 0;
+	vr_registered = true;
+	VR_Start( );
+}
+
+/*
+VR_Start
+
+Starts OpenXR. There's no desktop game in a VR build: when it fails (no
+headset, SteamVR not running) the window shows the waiting screen and
+VR_PollEvents calls this again every VR_RETRY_SECONDS.
+*/
+static void VR_Start( void )
+{
+	vr_retry_time = Platform_DoubleTime( ) + VR_RETRY_SECONDS;
 
 	if( !Sys_LoadLibrary( &openxr_loader_info ))
 	{
-		Con_Printf( S_ERROR "VR: can't load %s, VR disabled\n", openxr_loader_info.name );
+		Con_Printf( S_ERROR "VR: can't load %s, waiting for it\n", openxr_loader_info.name );
 		return;
 	}
 
 	if( !VR_CreateInstance( ) || !VR_GetSystem( ) || !VR_CreateSession( ) || !VR_CreateSpace( ) || !VR_CreateSwapchains( ) || !VR_InitInput( ))
 	{
 		VR_Shutdown( );
+		Con_Printf( "VR: no headset, trying again in %.0f s\n", VR_RETRY_SECONDS );
 		return;
 	}
 
 	vr.initialized = true;
 	Con_Printf( "VR: OpenXR ready\n" );
+}
+
+qboolean VR_BlocksDesktopInput( void )
+{
+	return !vr_desktop_input;
 }
 
 void VR_Shutdown( void )

@@ -2343,6 +2343,45 @@ void VR_MenuDraw( int vw, int vh )
 	}
 }
 
+/*
+VR_MenuDrawMessage
+
+Lines of text centered in a vw x vh viewport, in the menu's font and
+colour, the first one bigger and glowing like a title. The waiting screen
+on the desktop window when there's no headset.
+*/
+void VR_MenuDrawMessage( int vw, int vh, const char *const *lines, int count )
+{
+	float fit, y;
+	int i, total = 0;
+
+	if( vw <= 0 || vh <= 0 || count <= 0 )
+		return;
+
+	// panel pixels onto the viewport, like VR_MenuDraw
+	fit = Q_min( (float)vw / VR_MENU_WIDTH, (float)vh / VR_MENU_HEIGHT );
+	vrm.sx = fit * refState.width / vw;
+	vrm.sy = fit * refState.height / vh;
+	vrm.ox = ( vw - VR_MENU_WIDTH * fit ) * 0.5f * refState.width / vw;
+	vrm.oy = ( vh - VR_MENU_HEIGHT * fit ) * 0.5f * refState.height / vh;
+	vrm.fade = 1.0f;
+
+	for( i = 0; i < count; i++ )
+		total += VR_MenuLineHeight( i ? 2 : 3 ) * ( i ? 3 : 4 ) / 2;
+
+	y = ( VR_MENU_HEIGHT - total ) * 0.5f;
+	for( i = 0; i < count; i++ )
+	{
+		int scale = i ? 2 : 3;
+		float x = ( VR_MENU_WIDTH - VR_MenuTextWidth( lines[i], -1, scale )) * 0.5f;
+
+		if( i )
+			VR_MenuText( lines[i], -1, x, y, scale, 220 );
+		else VR_MenuGlowText( lines[i], x, y, scale, 255, 60 );
+		y += VR_MenuLineHeight( scale ) * ( i ? 3 : 4 ) / 2;
+	}
+}
+
 void VR_MenuInfo( void )
 {
 	Con_Printf( "VR: main menu %s, scene %s%s\n",

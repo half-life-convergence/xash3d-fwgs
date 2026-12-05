@@ -1155,6 +1155,11 @@ Show the quit confirmation dialog if the menu supports it, so the game can't be 
 */
 void CL_RequestQuit( const char *reason )
 {
+#if XASH_OPENXR
+	// VR only: Half-Life's 2D menu, and so its quit dialog, is never shown
+	Sys_Quit( reason );
+#endif
+
 	if( Cmd_Exists( "menu_quit" ))
 	{
 		Con_Reportf( "%s: quit requested (%s), passing to the menu\n", __func__, reason );

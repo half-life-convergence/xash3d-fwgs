@@ -18,6 +18,9 @@ GNU General Public License for more details.
 #include "client.h"
 #include "vgui_draw.h"
 #include "platform/platform.h"
+#if XASH_OPENXR
+#include "vr/vr.h"
+#endif
 
 typedef struct
 {
@@ -737,6 +740,11 @@ Called by the system for both key up and key down events
 */
 void GAME_EXPORT Key_Event( int key, int down )
 {
+#if XASH_OPENXR
+	// VR only: keys (mouse and gamepad buttons too) reach nothing, see VR_BlocksDesktopInput
+	if( VR_BlocksDesktopInput( ))
+		return;
+#endif
 	key = Key_Rotate( key );
 
 	if( OSK_KeyEvent( key, down ) )

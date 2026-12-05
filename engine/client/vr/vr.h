@@ -18,12 +18,18 @@ GNU General Public License for more details.
 
 #if XASH_OPENXR
 
-// called from CL_Init after VID_Init and from CL_Shutdown before R_Shutdown
-// VR starts by default in a VR-enabled build. With -novr, or when OpenXR or the
-// headset isn't available, it behaves exactly like the desktop build
+// called from CL_Init after VID_Init and from CL_Shutdown before R_Shutdown.
+// A VR-enabled build is VR only: without OpenXR or a headset the window
+// shows a waiting screen and VR_PollEvents keeps trying to start it
 void VR_Init( void );
 void VR_Shutdown( void );
 qboolean VR_Active( void );
+
+// true unless started with -dev: keyboard, mouse and gamepad don't reach
+// the game or Half-Life's menus (Key_Event, IN_Commands). (Closing the
+// window quits at once in VR builds, CL_RequestQuit: Half-Life's 2D menu
+// and its quit dialog are never shown.)
+qboolean VR_BlocksDesktopInput( void );
 
 // called at the start of every client frame, never blocks
 void VR_PollEvents( void );

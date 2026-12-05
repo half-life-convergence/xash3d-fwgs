@@ -25,6 +25,9 @@ GNU General Public License for more details.
 #include "vgui_draw.h"
 #include "cursor_type.h"
 #include "platform/platform.h"
+#if XASH_OPENXR
+#include "vr/vr.h"
+#endif
 
 static qboolean	in_mouseactive;				// false when not focus app
 static qboolean	in_mouseinitialized;
@@ -356,6 +359,11 @@ static void IN_MouseMove( void )
 	if( !in_mouseinitialized )
 		return;
 
+#if XASH_OPENXR
+	if( VR_BlocksDesktopInput( ))
+		return; // VR only: the mouse moves no cursor
+#endif
+
 	if( Touch_WantVisibleCursor( ))
 	{
 		// touch emulation overrides all input
@@ -646,6 +654,11 @@ void IN_EngineAppendMove( float frametime, usercmd_t *cmd, qboolean active )
 	if( clgame.dllFuncs.pfnLookEvent )
 		return;
 
+#if XASH_OPENXR
+	if( VR_BlocksDesktopInput( ))
+		return; // VR only: no mouse or gamepad looking and moving
+#endif
+
 	if( cls.key_dest != key_game || cl.paused || cl.intermission )
 		return;
 
@@ -672,6 +685,17 @@ static void IN_Commands( void )
 {
 #if XASH_USE_EVDEV
 	IN_EvdevFrame();
+#endif
+
+#if XASH_OPENXR
+	// VR only: no mouse, gamepad or touch looking and moving, and the
+	// mouse isn't captured by the window
+	if( VR_BlocksDesktopInput( ))
+	{
+		if( in_mouseinitialized )
+			IN_CheckMouseState( false );
+		return;
+	}
 #endif
 
 	if( clgame.dllFuncs.pfnLookEvent )

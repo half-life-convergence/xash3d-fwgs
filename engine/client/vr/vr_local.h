@@ -73,6 +73,7 @@ const XrPosef *VR_MenuPose( void ); // the panel's center in the play space
 qboolean VR_MenuBeam( int hand, XrVector3f *start, XrVector3f *end, qboolean *hit, float *alpha ); // a hand's laser beam in the play space while the menu is up and it shows; hit: it ends on the panel, alpha: 0..1 fade
 qboolean VR_MenuBackButton( void ); // the B button: back a page, or close the pause menu; false if no menu is up
 void VR_MenuDraw( int vw, int vh ); // into a vw x vh viewport, renderer in 2D mode
+void VR_MenuDrawMessage( int vw, int vh, const char *const *lines, int count ); // centered lines in the menu's look (the first one bigger), renderer in 2D mode: the waiting screen
 qboolean VR_MenuAlphaOnly( qboolean on ); // while VR_MenuDraw draws the panel: draws write only alpha (to make a picture opaque); false elsewhere
 void VR_MenuInfo( void );        // for vr_info
 
@@ -150,6 +151,7 @@ void VR_Haptic( int hand, float seconds, float amplitude ); // a buzz in a contr
 //
 // vr_input.c
 //
+void VR_RegisterInput( void ); // its cvars and commands, once, from VR_Init
 qboolean VR_InitInput( void ); // after the session exists, attaches the action set
 void VR_ShutdownInput( void );
 void VR_InputProfileChanged( void );
