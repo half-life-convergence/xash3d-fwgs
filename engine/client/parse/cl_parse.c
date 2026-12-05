@@ -2292,6 +2292,17 @@ void CL_ParseUserMessage( sizebuf_t *msg, int svc_num, connprotocol_t proto )
 			clgame.msg[i].name, iSize, clgame.msg[i].number );
 	}
 
+#if XASH_OPENXR
+	// titles.txt messages VR shows as notices of its own (the hazard
+	// course's tips name keys): the HUD doesn't get them
+	if( !Q_strcmp( clgame.msg[i].name, "HudText" ) && iSize > 0 )
+	{
+		pbuf[Q_min( iSize, MAX_USERMSG_LENGTH - 1 )] = 0;
+		if( VR_HudText( (const char *)pbuf ))
+			return;
+	}
+#endif
+
 	if( clgame.msg[i].func )
 	{
 		clgame.msg[i].func( clgame.msg[i].name, iSize, pbuf );

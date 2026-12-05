@@ -2382,6 +2382,98 @@ void VR_MenuDrawMessage( int vw, int vh, const char *const *lines, int count )
 	}
 }
 
+/*
+Notices (vr_notify.c): a box like the menu's buttons (the bucket fill,
+the HUD icons' scanlines, a thin outline) just big enough for the text,
+in the middle of the notice's image, the text scanning out in it like a
+button's description. Everything fades with the notice.
+*/
+#define VR_NOTICE_SCALE  2   // the text's size, like the menu's descriptions
+#define VR_NOTICE_MAXW   960 // pixels of text a line holds at most
+#define VR_NOTICE_PAD_X  28
+#define VR_NOTICE_PAD_Y  20
+
+// how many lines the text wraps into, and how wide the widest is: the
+// same breaks as VR_MenuWrapped
+static int VR_MenuWrapMeasure( const char *s, int maxw, int scale, int *widest )
+{
+	int lines = 0;
+
+	*widest = 0;
+	while( *s )
+	{
+		int len = 0, fit = 0;
+
+		while( s[len] )
+		{
+			int end = len;
+
+			while( s[end] && s[end] != ' ' )
+				end++;
+			if( fit && VR_MenuTextWidth( s, end, scale ) > maxw )
+				break;
+			fit = end;
+			len = s[end] ? end + 1 : end;
+		}
+		if( !fit )
+			fit = len;
+
+		*widest = Q_max( *widest, VR_MenuTextWidth( s, fit, scale ));
+		lines++;
+		s += len;
+	}
+	return lines;
+}
+
+qboolean VR_MenuNoticeBox( const char *text, int box[4] )
+{
+	int widest, lines, line = VR_MenuLineHeight( VR_NOTICE_SCALE ) + 4 * VR_NOTICE_SCALE;
+
+	if( !cls.creditsFont.valid || !text[0] )
+		return false;
+
+	lines = VR_MenuWrapMeasure( text, VR_NOTICE_MAXW, VR_NOTICE_SCALE, &widest );
+	box[2] = widest + 2 * VR_NOTICE_PAD_X;
+	box[3] = Q_min( lines * line - 4 * VR_NOTICE_SCALE + 2 * VR_NOTICE_PAD_Y, VR_NOTICE_HEIGHT );
+	box[0] = ( VR_NOTICE_WIDTH - box[2] ) / 2;
+	box[1] = ( VR_NOTICE_HEIGHT - box[3] ) / 2;
+	return true;
+}
+
+void VR_MenuDrawNotice( int vw, int vh, const char *text, int letters, float alpha )
+{
+	int box[4], y;
+	float fit;
+
+	if( vw <= 0 || vh <= 0 || alpha <= 0.0f || !VR_MenuNoticeBox( text, box ))
+		return;
+
+	// notice pixels onto the viewport, like VR_MenuDraw
+	fit = Q_min( (float)vw / VR_NOTICE_WIDTH, (float)vh / VR_NOTICE_HEIGHT );
+	vrm.sx = fit * refState.width / vw;
+	vrm.sy = fit * refState.height / vh;
+	vrm.ox = ( vw - VR_NOTICE_WIDTH * fit ) * 0.5f * refState.width / vw;
+	vrm.oy = ( vh - VR_NOTICE_HEIGHT * fit ) * 0.5f * refState.height / vh;
+	vrm.fade = alpha;
+
+	// a lit button's fill and scanlines (tiled at the buttons' height, so
+	// the lines keep their spacing), and an outline like the panel's
+	VR_MenuFill( box[0], box[1], box[2], box[3], 40 );
+	for( y = 0; y < box[3]; y += VR_MENU_BOX_H )
+	{
+		int h = Q_min( VR_MENU_BOX_H, box[3] - y );
+
+		VR_MenuPicRect( &vrm.scanlines, 0.0f, 1.0f, 0.0f, (float)h / VR_MENU_BOX_H, box[0], box[1] + y, box[2], h, 255 );
+	}
+	VR_MenuFill( box[0], box[1], box[2], 2, 160 );
+	VR_MenuFill( box[0], box[1] + box[3] - 2, box[2], 2, 160 );
+	VR_MenuFill( box[0], box[1] + 2, 2, box[3] - 4, 160 );
+	VR_MenuFill( box[0] + box[2] - 2, box[1] + 2, 2, box[3] - 4, 160 );
+
+	VR_MenuWrapped( text, box[0] + VR_NOTICE_PAD_X, box[1] + VR_NOTICE_PAD_Y, VR_NOTICE_MAXW, VR_NOTICE_SCALE, 230, letters );
+	vrm.fade = 1.0f;
+}
+
 void VR_MenuInfo( void )
 {
 	Con_Printf( "VR: main menu %s, scene %s%s\n",

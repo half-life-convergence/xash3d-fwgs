@@ -134,6 +134,11 @@ qboolean VR_MainMenuOverWorld( void );
 int VR_DesktopPassBegin( const struct ref_viewpass_s *rvp );
 void VR_DesktopPassEnd( const struct ref_viewpass_s *rvp );
 
+// called with every HUD text message (titles.txt name: the HudText user
+// message, CL_HudMessage): true if VR shows it as a notice of its own
+// (vr_notify.c), so the HUD's version (which names keys) is held back
+qboolean VR_HudText( const char *name );
+
 #endif // XASH_OPENXR
 
 #endif // VR_H

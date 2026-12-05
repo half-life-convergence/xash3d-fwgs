@@ -33,6 +33,7 @@ GNU General Public License for more details.
 #include "input.h"
 #include "shake.h"
 #include "sprite.h"
+#include "vr/vr.h"
 #include "library.h"
 #include "vgui_draw.h"
 #include "sound.h"		// SND_STOP_LOOPING
@@ -605,6 +606,11 @@ void CL_HudMessage( const char *pMessage )
 {
 	if( COM_StringEmptyOrNULL( pMessage ))
 		return;
+
+#if XASH_OPENXR
+	if( VR_HudText( pMessage )) // a VR notice instead (game saved)
+		return;
+#endif
 
 	CL_DispatchUserMessage( "HudText", Q_strlen( pMessage ) + 1, (void *)pMessage );
 }

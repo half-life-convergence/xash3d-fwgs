@@ -77,6 +77,23 @@ void VR_MenuDrawMessage( int vw, int vh, const char *const *lines, int count ); 
 qboolean VR_MenuAlphaOnly( qboolean on ); // while VR_MenuDraw draws the panel: draws write only alpha (to make a picture opaque); false elsewhere
 void VR_MenuInfo( void );        // for vr_info
 
+// vr_notify.c: small notices floating low ahead (game saved, tutorial tips),
+// drawn into part of the menu's panel swapchain while nothing else uses it
+#define VR_NOTICE_TEXT      384   // letters a notice holds, buttons filled in
+#define VR_NOTICE_SCAN_RATE 110.0f // letters a second its text scans out at, like the menu's descriptions
+#define VR_NOTICE_WIDTH     1280  // its image, pixels: the middle rows of the panel swapchain (VR_MENU_WIDTH wide)
+#define VR_NOTICE_HEIGHT    320
+#define VR_NOTICE_METRES    1.2f  // its image's width in the room
+#define VR_NOTICE_DISTANCE  1.0f  // ahead of the head
+#define VR_NOTICE_DROP      0.4f  // below eye height, tilted up to face the eyes
+void VR_NoticeInit( void );      // registers its cvars and commands, from VR_Init
+qboolean VR_NoticeUpdate( qboolean shown, const char **text, int *letters, float *alpha ); // once a frame from the panel code: false = nothing to draw; it only counts down while shown
+qboolean VR_NoticeStarting( void ); // a notice is waiting for its first shown frame (snap its placement)
+void VR_NoticeClear( void );
+void VR_NoticeInfo( void );      // for vr_info
+qboolean VR_MenuNoticeBox( const char *text, int box[4] ); // the notice's box in its image (x, y from the top, w, h); false if the font is missing
+void VR_MenuDrawNotice( int vw, int vh, const char *text, int letters, float alpha ); // into a VR_NOTICE_WIDTH x VR_NOTICE_HEIGHT viewport, renderer in 2D mode
+
 // vr_weaponmodels.c
 //
 // The shape of a VR weapon model and the points the off hand can grab, in
@@ -145,6 +162,8 @@ void VR_ReloadInfo( void );        // for vr_info
 // vr_input.c
 void VR_HandFingers( int hand, float *trigger, float *squeeze ); // 0 to 1, for the hand poses
 void VR_Haptic( int hand, float seconds, float amplitude ); // a buzz in a controller, amplitude 0 to 1
+const char *VR_InputName( const char *action ); // what to call the button bound to an action ("use", "jump", "reload", "next", "alt") on the controller in use, for notices
+qboolean VR_AutoCrouch( void );  // vr_autocrouch: jumping tucks the legs up
 
 #define VR_LOAD_PROC( name ) VR_LoadProc( VR_GetInstance( ), #name, (PFN_xrVoidFunction *)&p##name )
 

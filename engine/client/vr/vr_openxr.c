@@ -75,6 +75,7 @@ typedef unsigned char vr_GLboolean;
 
 #define VR_GL_TEXTURE_2D                0x0DE1
 #define VR_GL_SCISSOR_TEST              0x0C11
+#define VR_GL_SCISSOR_BOX               0x0C10
 #define VR_GL_LINEAR                    0x2601
 #define VR_GL_COLOR_BUFFER_BIT          0x4000
 #define VR_GL_RGBA8                     0x8058
@@ -133,6 +134,7 @@ static struct
 	void (APIENTRY *TexParameteri)( vr_GLenum target, vr_GLenum pname, vr_GLint param );
 	void (APIENTRY *CopyTexSubImage2D)( vr_GLenum target, vr_GLint level, vr_GLint xoffset, vr_GLint yoffset, vr_GLint x, vr_GLint y, int width, int height );
 	void (APIENTRY *BlendFunc)( vr_GLenum sfactor, vr_GLenum dfactor );
+	void (APIENTRY *Scissor)( vr_GLint x, vr_GLint y, int width, int height );
 } vrgl;
 
 // a camera the desktop window was drawn from, so the panels (quad layers,
@@ -152,6 +154,7 @@ enum
 	VR_MIRROR_NONE = 0,
 	VR_MIRROR_MENU,
 	VR_MIRROR_LOADING,
+	VR_MIRROR_NOTICE,
 };
 
 #define VR_RETRY_SECONDS 5.0 // between attempts to start OpenXR while there's no headset
@@ -312,6 +315,14 @@ static struct
 	qboolean        mirror_valid; // this frame's eyes set the two below
 	vr_mirror_cam_t mirror_cam; // the desktop window's view this frame, in the world
 	vec3_t          mirror_menu[4]; // the menu panel's corners in the world: top left, top right, bottom left, bottom right
+	vec3_t          mirror_notice[4]; // the notice's, the same way
+
+	// the notice (vr_notify.c), drawn into the middle rows of panel_swapchain
+	// while neither the menu nor the loading panel uses it, see VR_DrawNoticePanel
+	qboolean notice_drawn; // this frame's image holds it: submit it
+	XrPosef  notice_pose; // its center in the play space, low ahead of the head
+	float    notice_theta; // radians: where it is around the head, following the head's turns
+	double   notice_time; // when it was last placed
 
 	// the menu's laser beams in the world, this frame, per hand, see VR_DrawTransparent
 	qboolean beam_valid[2];
@@ -427,6 +438,13 @@ static CVAR_DEFINE_AUTO( vr_debug_unfocused, "0", 0, "developer: act as if the h
 #define VR_PANEL_HEIGHT VR_MENU_HEIGHT // 704: the menu shares its swapchain, see VR_CreatePanel
 #define VR_PANEL_METRES 1.6f // panel width in the room
 #define VR_PANEL_DISTANCE 2.0f // in front of the head
+// the notice uses the panel image's middle VR_NOTICE_HEIGHT rows: centered,
+// so its rectangle is the same whether a runtime counts rows from the top
+// or from the bottom of a GL image
+#define VR_NOTICE_Y ( ( VR_PANEL_HEIGHT - VR_NOTICE_HEIGHT ) / 2 )
+#define VR_NOTICE_V_BOTTOM ( (float)VR_NOTICE_Y / VR_PANEL_HEIGHT )
+#define VR_NOTICE_V_TOP ( (float)( VR_NOTICE_Y + VR_NOTICE_HEIGHT ) / VR_PANEL_HEIGHT )
+#define VR_NOTICE_FOLLOW 3.0f // how fast the notice turns after the head, per second (exponential)
 #define VR_PANEL_TEXT 0.5f // LOADING image width, part of the panel's width
 #define VR_HOLD_FRAMES 5 // after loading, rendered frames before the world is shown...
 #define VR_HOLD_TIME 0.25 // ... and seconds, so the first hitches stay hidden
@@ -772,6 +790,7 @@ static qboolean VR_LoadGL( void )
 		{ "glTexParameteri", (void **)&vrgl.TexParameteri },
 		{ "glCopyTexSubImage2D", (void **)&vrgl.CopyTexSubImage2D },
 		{ "glBlendFunc", (void **)&vrgl.BlendFunc },
+		{ "glScissor", (void **)&vrgl.Scissor },
 	};
 	size_t i;
 
@@ -1587,9 +1606,10 @@ Draws vr.mirror_tex (premultiplied, like the quad layer) into the desktop
 window as the panel with the given corners looks from the camera, so the
 window shows it floating where the headset does. The 2D TriAPI has no
 perspective, so the panel goes out as a grid of small flat cells. Cells
-reaching behind the camera are left out.
+reaching behind the camera are left out. v_bottom..v_top: the rows of the
+image the panel shows (GL's v, 0 at the bottom; 0..1 for all of it).
 */
-static void VR_DrawMirrorPanel( const vr_mirror_cam_t *cam, const vec3_t corners[4] )
+static void VR_DrawMirrorPanel( const vr_mirror_cam_t *cam, const vec3_t corners[4], float v_bottom, float v_top )
 {
 	float px[VR_MIRROR_GRID + 1][VR_MIRROR_GRID + 1], py[VR_MIRROR_GRID + 1][VR_MIRROR_GRID + 1];
 	qboolean front[VR_MIRROR_GRID + 1][VR_MIRROR_GRID + 1];
@@ -1653,7 +1673,7 @@ static void VR_DrawMirrorPanel( const vr_mirror_cam_t *cam, const vec3_t corners
 				int r = i + corner[k][0], c = j + corner[k][1];
 
 				// the image's top row is its last (GL's origin is the bottom left)
-				gTriApi.TexCoord2f( (float)c / VR_MIRROR_GRID, 1.0f - (float)r / VR_MIRROR_GRID );
+				gTriApi.TexCoord2f( (float)c / VR_MIRROR_GRID, v_top - ( v_top - v_bottom ) * r / VR_MIRROR_GRID );
 				ref.dllFuncs.Vertex3f( px[r][c], py[r][c], 0.0f );
 			}
 		}
@@ -1748,6 +1768,146 @@ static void VR_DrawMenuPanel( void )
 	vrgl.BindFramebuffer( VR_GL_DRAW_FRAMEBUFFER, old_draw );
 	vrgl.BindFramebuffer( VR_GL_READ_FRAMEBUFFER, old_read );
 	vrgl.Viewport( 0, 0, refState.width, refState.height );
+	if( scissor ) vrgl.Enable( VR_GL_SCISSOR_TEST );
+	if( srgb ) vrgl.Enable( VR_GL_FRAMEBUFFER_SRGB );
+}
+
+/*
+VR_PlaceNotice
+
+Once a frame with fresh views: the notice sits VR_NOTICE_DISTANCE ahead of
+the head and VR_NOTICE_DROP below the eyes, tilted up to face them. It
+follows the head's turns (not its pitch) a little behind, so a glance
+aside doesn't drag it along at once; a new notice starts where the head
+faces.
+*/
+static void VR_PlaceNotice( void )
+{
+	static const XrVector3f xr_forward = { 0.0f, 0.0f, -1.0f };
+	double now = Platform_DoubleTime( );
+	XrVector3f head, axis;
+	float target, diff, dt, len, tilt, sy, cy, sx, cx;
+
+	dt = vr.notice_time ? (float)Q_min( now - vr.notice_time, 0.1 ) : 0.0f;
+	vr.notice_time = now;
+
+	head.x = ( vr.views[0].pose.position.x + vr.views[1].pose.position.x ) * 0.5f;
+	head.y = ( vr.views[0].pose.position.y + vr.views[1].pose.position.y ) * 0.5f;
+	head.z = ( vr.views[0].pose.position.z + vr.views[1].pose.position.z ) * 0.5f;
+
+	VR_RotateVector( &vr.views[0].pose.orientation, &xr_forward, &axis );
+	len = sqrtf( axis.x * axis.x + axis.z * axis.z );
+	if( len > 0.001f )
+	{
+		// a quad faces along its +Z: theta turns -Z to where the head looks
+		target = atan2f( -axis.x / len, -axis.z / len );
+		diff = target - vr.notice_theta;
+		while( diff > M_PI_F ) diff -= 2.0f * M_PI_F;
+		while( diff < -M_PI_F ) diff += 2.0f * M_PI_F;
+
+		if( VR_NoticeStarting( ) || !dt )
+			vr.notice_theta = target;
+		else vr.notice_theta += diff * ( 1.0f - expf( -VR_NOTICE_FOLLOW * dt ));
+	}
+
+	vr.notice_pose.position.x = head.x - sinf( vr.notice_theta ) * VR_NOTICE_DISTANCE;
+	vr.notice_pose.position.y = head.y - VR_NOTICE_DROP;
+	vr.notice_pose.position.z = head.z - cosf( vr.notice_theta ) * VR_NOTICE_DISTANCE;
+
+	// turned by theta around Y, then tilted back around X so its face
+	// points up at the eyes
+	tilt = -atan2f( VR_NOTICE_DROP, VR_NOTICE_DISTANCE );
+	sy = sinf( vr.notice_theta * 0.5f );
+	cy = cosf( vr.notice_theta * 0.5f );
+	sx = sinf( tilt * 0.5f );
+	cx = cosf( tilt * 0.5f );
+	vr.notice_pose.orientation.x = cy * sx;
+	vr.notice_pose.orientation.y = sy * cx;
+	vr.notice_pose.orientation.z = -sy * sx;
+	vr.notice_pose.orientation.w = cy * cx;
+}
+
+/*
+VR_DrawNoticePanel
+
+After the eyes and VR_DrawMenuPanel: while a notice is up and nothing
+else needs the panel swapchain (no menu, no loading), draws it into the
+image's middle VR_NOTICE_HEIGHT rows, and VR_SubmitFrame sends those as a
+quad over the eyes. Clear (alpha 0) outside the notice's box, the menu's
+backdrop inside it, the box and text added on top with alpha writes off,
+all faded together (premultiplied). Notices only count down on frames
+they're drawn.
+*/
+static void VR_DrawNoticePanel( void )
+{
+	XrSwapchainImageAcquireInfo acquire = { XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO };
+	XrSwapchainImageWaitInfo wait = { XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO };
+	XrSwapchainImageReleaseInfo release = { XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO };
+	vr_GLint old_draw = 0, old_read = 0, old_box[4] = { 0 };
+	qboolean scissor, srgb, shown;
+	const char *text;
+	int letters, box[4];
+	float alpha;
+	uint32_t index;
+
+	vr.notice_drawn = false;
+
+	shown = !vr.menu_drawn && !VR_MenuOpen( ) && vr.transition == VR_TRANSITION_NONE
+		&& cls.state == ca_active && !cl.background && cls.key_dest == key_game
+		&& vr.panel_swapchain != XR_NULL_HANDLE && vr.fbo && refState.width > 0 && refState.height > 0;
+
+	if( !VR_NoticeUpdate( shown, &text, &letters, &alpha ) || !VR_MenuNoticeBox( text, box ))
+		return;
+
+	if( XR_FAILED( pxrAcquireSwapchainImage( vr.panel_swapchain, &acquire, &index )))
+		return;
+
+	wait.timeout = XR_INFINITE_DURATION;
+	if( XR_FAILED( pxrWaitSwapchainImage( vr.panel_swapchain, &wait )))
+		return;
+
+	vrgl.GetIntegerv( VR_GL_DRAW_FRAMEBUFFER_BINDING, &old_draw );
+	vrgl.GetIntegerv( VR_GL_READ_FRAMEBUFFER_BINDING, &old_read );
+	vrgl.GetIntegerv( VR_GL_SCISSOR_BOX, old_box );
+	scissor = vrgl.IsEnabled( VR_GL_SCISSOR_TEST );
+	srgb = vrgl.IsEnabled( VR_GL_FRAMEBUFFER_SRGB );
+	if( srgb ) vrgl.Disable( VR_GL_FRAMEBUFFER_SRGB );
+
+	ref.dllFuncs.R_Set2DMode( true );
+	vrgl.BindFramebuffer( VR_GL_FRAMEBUFFER, vr.fbo );
+	vrgl.FramebufferTexture2D( VR_GL_FRAMEBUFFER, VR_GL_COLOR_ATTACHMENT0, VR_GL_TEXTURE_2D, vr.panel_images[index].image, 0 );
+
+	if( vrgl.CheckFramebufferStatus( VR_GL_FRAMEBUFFER ) == VR_GL_FRAMEBUFFER_COMPLETE )
+	{
+		// the box's backdrop: a scissored clear (GL counts rows from the bottom)
+		if( scissor ) vrgl.Disable( VR_GL_SCISSOR_TEST );
+		vrgl.ClearColor( 0.0f, 0.0f, 0.0f, 0.0f );
+		vrgl.Clear( VR_GL_COLOR_BUFFER_BIT );
+		vrgl.Enable( VR_GL_SCISSOR_TEST );
+		vrgl.Scissor( box[0], VR_NOTICE_Y + VR_NOTICE_HEIGHT - box[1] - box[3], box[2], box[3] );
+		vrgl.ClearColor( 0.0f, 0.0f, 0.0f, VR_MENU_BACKDROP * alpha );
+		vrgl.Clear( VR_GL_COLOR_BUFFER_BIT );
+		vrgl.Disable( VR_GL_SCISSOR_TEST );
+
+		vrgl.Viewport( 0, VR_NOTICE_Y, VR_NOTICE_WIDTH, VR_NOTICE_HEIGHT );
+		vrgl.Disable( VR_GL_ALPHA_TEST );
+		vrgl.ColorMask( 1, 1, 1, 0 );
+		VR_MenuDrawNotice( VR_NOTICE_WIDTH, VR_NOTICE_HEIGHT, text, letters, alpha );
+		vrgl.ColorMask( 1, 1, 1, 1 );
+		VR_CopyPanelToMirror( VR_MIRROR_NOTICE );
+		vr.notice_drawn = true;
+		vr.panel_valid = false; // drawn over: the next load draws the panel again
+	}
+
+	ref.dllFuncs.R_Set2DMode( false );
+	vrgl.BindFramebuffer( VR_GL_FRAMEBUFFER, vr.fbo );
+	vrgl.FramebufferTexture2D( VR_GL_FRAMEBUFFER, VR_GL_COLOR_ATTACHMENT0, VR_GL_TEXTURE_2D, 0, 0 );
+	pxrReleaseSwapchainImage( vr.panel_swapchain, &release );
+
+	vrgl.BindFramebuffer( VR_GL_DRAW_FRAMEBUFFER, old_draw );
+	vrgl.BindFramebuffer( VR_GL_READ_FRAMEBUFFER, old_read );
+	vrgl.Viewport( 0, 0, refState.width, refState.height );
+	vrgl.Scissor( old_box[0], old_box[1], old_box[2], old_box[3] );
 	if( scissor ) vrgl.Enable( VR_GL_SCISSOR_TEST );
 	if( srgb ) vrgl.Enable( VR_GL_FRAMEBUFFER_SRGB );
 }
@@ -3096,6 +3256,13 @@ static void VR_SetMirrorCamera( const ref_viewpass_t *rvp, const ref_viewpass_t 
 
 		VR_PlayToWorld( rvp, head, &p, vr.mirror_menu[i] );
 	}
+	VR_PanelCorners( &vr.notice_pose, VR_NOTICE_METRES, VR_NOTICE_METRES * VR_NOTICE_HEIGHT / VR_NOTICE_WIDTH, play );
+	for( i = 0; i < 4; i++ )
+	{
+		XrVector3f p = { play[i][0], play[i][1], play[i][2] };
+
+		VR_PlayToWorld( rvp, head, &p, vr.mirror_notice[i] );
+	}
 	vr.mirror_valid = true;
 }
 
@@ -3184,6 +3351,7 @@ static int VR_RenderEyesTimed( const ref_viewpass_t *rvp )
 	VR_UpdateHands( rvp, head ); // after the head center, the hands keep out of the head
 	VR_UpdateFlashlight( ); // from the hand just placed
 	VR_UpdateBeam( rvp, head );
+	VR_PlaceNotice( ); // before the mirror camera takes its corners
 	{
 		// the head's place in the world, for the wall check
 		float yaw = DEG2RAD( rvp->viewangles[YAW] );
@@ -3301,7 +3469,10 @@ static int VR_RenderEyesTimed( const ref_viewpass_t *rvp )
 	if( scissor ) vrgl.Enable( VR_GL_SCISSOR_TEST );
 
 	if( stepped )
+	{
 		VR_DrawMenuPanel( );
+		VR_DrawNoticePanel( ); // only when the menu didn't take the swapchain
+	}
 
 	if( mirrored )
 		return VR_EYES_MIRRORED;
@@ -3523,7 +3694,7 @@ static void VR_DrawDesktopLoading( void )
 
 		VR_PlayMirrorCamera( refState.width, refState.height, &cam );
 		VR_PanelCorners( &vr.panel_pose, VR_PANEL_METRES, VR_PANEL_METRES * VR_PANEL_HEIGHT / VR_PANEL_WIDTH, corners );
-		VR_DrawMirrorPanel( &cam, corners );
+		VR_DrawMirrorPanel( &cam, corners, 0.0f, 1.0f );
 	}
 }
 
@@ -3717,7 +3888,9 @@ void VR_CopyDesktopToEyes( void )
 	// menu's own panel in the room, and the window gets it drawn where the
 	// headset shows it
 	if( VR_MenuOpen( ) && vr.mirror_valid && vr.menu_drawn && vr.mirror_content == VR_MIRROR_MENU )
-		VR_DrawMirrorPanel( &vr.mirror_cam, (const vec3_t *)vr.mirror_menu );
+		VR_DrawMirrorPanel( &vr.mirror_cam, (const vec3_t *)vr.mirror_menu, 0.0f, 1.0f );
+	else if( vr.notice_drawn && vr.mirror_valid && vr.mirror_content == VR_MIRROR_NOTICE )
+		VR_DrawMirrorPanel( &vr.mirror_cam, (const vec3_t *)vr.mirror_notice, VR_NOTICE_V_BOTTOM, VR_NOTICE_V_TOP );
 	vr.mirror_valid = false;
 }
 
@@ -4222,9 +4395,26 @@ static void VR_SubmitFrame( void )
 			layers[1] = (const XrCompositionLayerBaseHeader *)&menu;
 			info.layerCount = 2;
 		}
+		// or a notice, low ahead of the head, from the same swapchain's middle rows
+		else if( vr.notice_drawn )
+		{
+			menu.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT; // premultiplied
+			menu.space = vr.space;
+			menu.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
+			menu.subImage.swapchain = vr.panel_swapchain;
+			menu.subImage.imageRect.offset.y = VR_NOTICE_Y;
+			menu.subImage.imageRect.extent.width = VR_NOTICE_WIDTH;
+			menu.subImage.imageRect.extent.height = VR_NOTICE_HEIGHT;
+			menu.pose = vr.notice_pose;
+			menu.size.width = VR_NOTICE_METRES;
+			menu.size.height = VR_NOTICE_METRES * VR_NOTICE_HEIGHT / VR_NOTICE_WIDTH;
+			layers[1] = (const XrCompositionLayerBaseHeader *)&menu;
+			info.layerCount = 2;
+		}
 	}
 
 	vr.eyes_written = false;
+	vr.notice_drawn = false;
 
 	{
 		double t = Platform_DoubleTime();
@@ -4454,6 +4644,7 @@ static void VR_Info_f( void )
 	}
 
 	VR_MenuInfo( );
+	VR_NoticeInfo( );
 
 	Con_Printf( "VR: room scale %s, player at %.1f %.1f %.1f yaw %.0f, head %.1f units away, wall fade %.2f\n",
 		vr_roomscale.value ? "on" : "off", cl.simorg[0], cl.simorg[1], cl.simorg[2], cl.viewangles[YAW],
@@ -4604,6 +4795,7 @@ void VR_Init( void )
 	VR_HandsInit( );
 	VR_ReloadInit( );
 	VR_MenuInit( );
+	VR_NoticeInit( );
 	Cvar_RegisterVariable( &vr_weapon_length );
 	Cvar_RegisterVariable( &vr_loadfade );
 	Cvar_RegisterVariable( &vr_levelfade );

@@ -217,6 +217,7 @@ static struct
 	qboolean     jump_left_ground; // ... and the player has left the ground
 	double       jump_time;
 	float        aim_yaw_offset; // last command: the hand's aim yaw minus the body yaw, see VR_SetAngles
+	int          profile; // the controllers' interaction profile, 1 + its vr_profiles index, 0 = not known yet (VR_InputName)
 } vri;
 
 static void VR_DebugReloadPress_f( void )
@@ -473,7 +474,64 @@ void VR_InputProfileChanged( void )
 			pxrPathToString( VR_GetInstance( ), state.interactionProfile, sizeof( name ), &len, name );
 
 		Con_Printf( "VR: %s hand uses %s\n", i ? "right" : "left", name );
+
+		// the notices name buttons after the left hand's (or the right's
+		// while the left has none)
+		if( state.interactionProfile != XR_NULL_PATH && ( i == 0 || !vri.profile ))
+		{
+			size_t p;
+
+			for( p = 0; p < ARRAYSIZE( vr_profiles ); p++ )
+			{
+				if( !Q_strcmp( vr_profiles[p].profile, name ))
+					vri.profile = (int)p + 1;
+			}
+		}
 	}
+}
+
+/*
+VR_InputName
+
+What to call the button an action is bound to, in the words of the
+suggested bindings above, for the controller in use (for the notices).
+Controllers without a profile here (the Steam Frame's) are mapped by
+SteamVR onto one of these; players can rebind in SteamVR, which this
+can't know.
+*/
+const char *VR_InputName( const char *action )
+{
+	static const struct
+	{
+		const char *action;
+		const char *index, *touch, *other;
+	} names[] =
+	{
+		{ "use", "left A", "X", "left A / X" },
+		{ "next", "left B", "Y", "left B / Y" },
+		{ "jump", "right A", "A", "right A" },
+		{ "reload", "right B", "B", "right B" },
+		{ "alt", "press the right trackpad", "click the right stick", "press the alternate fire button" },
+	};
+	const char *profile = vri.profile > 0 ? vr_profiles[vri.profile - 1].profile : "";
+	size_t i;
+
+	for( i = 0; i < ARRAYSIZE( names ); i++ )
+	{
+		if( Q_strcmp( names[i].action, action ))
+			continue;
+		if( !Q_strcmp( profile, "/interaction_profiles/valve/index_controller" ))
+			return names[i].index;
+		if( !Q_strcmp( profile, "/interaction_profiles/oculus/touch_controller" ))
+			return names[i].touch;
+		return names[i].other;
+	}
+	return action;
+}
+
+qboolean VR_AutoCrouch( void )
+{
+	return vr_autocrouch.value != 0.0f;
 }
 
 static qboolean VR_Bool( vr_action_t act )
