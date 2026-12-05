@@ -1028,6 +1028,14 @@ void VR_MenuButton( void )
 
 static void VR_Menu_f( void )
 {
+	// without a session nothing draws the panel, and the desktop copy of
+	// it would use GL functions that were never loaded
+	if( !VR_Active( ))
+	{
+		Con_Printf( "VR: the VR menu needs a running VR session\n" );
+		return;
+	}
+
 	if( !VR_MenuToggle( ))
 		Con_Printf( "VR: the VR menu only opens in a running singleplayer game or on the main menu's scene\n" );
 }
