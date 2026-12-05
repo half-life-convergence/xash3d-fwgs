@@ -113,6 +113,9 @@ player stands (VR_MainMenuPlace), since spawn points are often cramped.
 #define VR_MENU_PRESS     0.75f // trigger pulled this far clicks
 #define VR_MENU_RELEASE   0.35f // ... and must go back under this before the next click
 #define VR_BEAM_MISS      0.6f  // metres the laser beam reaches when it misses the panel
+#define VR_BEAM_FADE_TAN  0.4f  // a beam is invisible when its ray misses the panel's edge by this much per metre along it (about 22 degrees)...
+#define VR_BEAM_FADE_IN   0.12f // ...and fades in over this many seconds as it comes toward the panel
+#define VR_BEAM_FADE_OUT  0.25f // ...and out over this many as it leaves
 #define VR_MAIN_LAUNCH_HOLD 2.0 // seconds the main menu stays shut after it started a game, so it doesn't reopen before the load begins
 #define VR_MENU_LABEL_SCALE 2     // button labels, times their 156 x 26 pictures
 #define VR_MENU_BANNER_SCALE 3    // a page's title when it's the clicked button's label
@@ -469,6 +472,19 @@ static CVAR_DEFINE_AUTO( vr_mainmenu_scene, "c1a0", FCVAR_ARCHIVE, "the VR main 
 static CVAR_DEFINE_AUTO( vr_mainmenu_block, "", 0, "targetnames that never fire in the menu scene (the game DLL's FireTargets checks it), set from vr_menu_scenes when the scene loads" );
 static CVAR_DEFINE_AUTO( vr_debug_menupoint, "", 0, "developer: point at \"x y\" panel pixels on the VR menu instead of with the right hand (the panel is 1280 x 704)" );
 
+// a hand's menu pointer, see VR_MenuPointer
+typedef struct
+{
+	qboolean   on; // its ray is on the panel...
+	float      x, y; // ...at these panel pixels (or would be, past its edge)
+	qboolean   beam_valid; // the laser beam, play space
+	qboolean   beam_hit; // it ends on the panel
+	XrVector3f beam_start, beam_end;
+	float      aim; // 0..1, how near the ray comes to the panel: 1 on it, 0 well off it or away
+	float      beam_alpha; // 0..1, follows aim over VR_BEAM_FADE_IN/OUT
+	qboolean   trigger_down; // its trigger is pulled (with hysteresis)
+} vr_menu_pointer_t;
+
 static struct
 {
 	qboolean open;
@@ -488,15 +504,11 @@ static struct
 	int      hover_part; // on an option row: -1 its left arrow, 1 its right arrow, 0 elsewhere
 	XrPosef  pose; // in the play space, set when the menu opens
 
-	qboolean cursor_valid; // the pointer is on the panel
+	qboolean cursor_valid; // the pointing hand's ray is on the panel
 	float    cursor_x, cursor_y; // panel pixels from the top left
+	int      hand; // the hand that points and clicks: the last one to pull its trigger on the panel
 
-	// the laser beam, play space, see VR_MenuPointer
-	qboolean   beam_valid;
-	qboolean   beam_hit; // it ends on the panel
-	XrVector3f beam_start, beam_end;
-
-	qboolean trigger_down; // the right trigger is pulled (with hysteresis)
+	vr_menu_pointer_t ptr[2]; // each hand's pointer
 	qboolean hold_fire; // the menu closed with the trigger pulled: no shot until it's let go
 	qboolean debug_click; // vr_debug_menuclick
 	int      pressed; // item the trigger went down on, -1 = none; it clicks if the trigger comes up on it
@@ -933,16 +945,18 @@ static void VR_MenuSetOpen( qboolean open, qboolean sound )
 	vrm.open = open;
 	VR_MenuRoot( vrm.main ? VR_PAGE_TITLE : VR_PAGE_MAIN );
 	vrm.cursor_valid = false;
-	vrm.beam_valid = false;
+	vrm.hand = VR_HAND_RIGHT;
+	vrm.ptr[0].on = vrm.ptr[1].on = false;
+	vrm.ptr[0].beam_valid = vrm.ptr[1].beam_valid = false;
+	vrm.ptr[0].beam_alpha = vrm.ptr[1].beam_alpha = 0.0f;
 
 	if( open )
 	{
-		// the main menu faces the scene's chosen view, the pause menu the head
-		if( vrm.main )
-			VR_PoseForward( VR_MENU_DISTANCE, VR_MENU_DROP, &vrm.pose );
-		else VR_PoseAhead( VR_MENU_DISTANCE, VR_MENU_DROP, &vrm.pose );
+		// the main menu faces the scene's chosen view, the pause menu the
+		// head; both at standing eye height, whatever the head is doing
+		VR_PoseMenu( VR_MENU_DISTANCE, VR_MENU_DROP, !vrm.main, &vrm.pose );
 		// a trigger already held doesn't click
-		vrm.trigger_down = true;
+		vrm.ptr[0].trigger_down = vrm.ptr[1].trigger_down = true;
 	}
 	else
 	{
@@ -964,22 +978,37 @@ static void VR_MainMenuSetOpen( qboolean open, qboolean sound )
 }
 
 /*
+VR_MenuBackButton
+
+The B button while the menu is up: steps back a page, and closes the
+pause menu (unpausing) from its first page. The main menu stays: it's all
+there is over the scene. False when no menu is up.
+*/
+qboolean VR_MenuBackButton( void )
+{
+	if( !vrm.open )
+		return false;
+
+	if( VR_MenuBack( ))
+		;
+	else if( vrm.main )
+		VR_MenuSound( VR_SND_DENY );
+	else VR_MenuSetOpen( false, true );
+	return true;
+}
+
+/*
 VR_MenuButton
 
 The controller's menu button: opens the menu in a game; while it's up,
-steps back a page, and closes the pause menu from its first page (the
-main menu stays: it's all there is over the scene). Anywhere else
-(Half-Life's own menu, the console, not in a game) it toggles Half-Life's
-2D menu as before.
+does what B does (VR_MenuBackButton). Anywhere else (Half-Life's own
+menu, the console, not in a game) it toggles Half-Life's 2D menu as
+before.
 */
 static qboolean VR_MenuToggle( void )
 {
-	if( vrm.open && VR_MenuBack( ))
+	if( VR_MenuBackButton( ))
 		;
-	else if( vrm.open && vrm.main )
-		VR_MenuSound( VR_SND_DENY );
-	else if( vrm.open )
-		VR_MenuSetOpen( false, true );
 	else if( VR_MenuAvailable( ))
 	{
 		vrm.main = false;
@@ -1043,42 +1072,48 @@ static float VR_Dot( const XrVector3f *a, const XrVector3f *b )
 /*
 VR_MenuPointer
 
-Where the right hand's aim ray meets the panel, in panel pixels. The quad
-faces along its +Z, its image's top is +Y. Also sets the laser beam: from
-the hand to where the ray meets the panel, or VR_BEAM_MISS metres along
-the ray when it misses. With vr_debug_menupoint the beam goes to that
-point instead.
+Where a hand's aim ray meets the panel, in panel pixels; true when that's
+on the panel. The quad faces along its +Z, its image's top is +Y. Also
+sets the hand's laser beam: from the hand to where the ray meets the
+panel, or VR_BEAM_MISS metres along the ray when it misses, and how near
+the ray comes to the panel, which the beam fades in by. With
+vr_debug_menupoint the right hand points at that spot instead.
 */
-static qboolean VR_MenuPointer( float *px, float *py )
+static qboolean VR_MenuPointer( int hand )
 {
 	XrPosef aim;
 	XrVector3f dir, normal, right, up, to, hit;
-	float denom, t, x, y, w = VR_MENU_METRES, h = VR_MENU_METRES * VR_MENU_HEIGHT / VR_MENU_WIDTH;
-	qboolean has_aim = VR_HandAimPose( VR_HAND_RIGHT, &aim ), on;
+	float denom, t, x, y, ex, ey, w = VR_MENU_METRES, h = VR_MENU_METRES * VR_MENU_HEIGHT / VR_MENU_WIDTH;
+	qboolean has_aim = VR_HandAimPose( hand, &aim );
+	vr_menu_pointer_t *p = &vrm.ptr[hand];
 
-	vrm.beam_valid = false;
+	p->on = false;
+	p->beam_valid = false;
+	p->aim = 0.0f;
 
 	VR_Rotate( &vrm.pose.orientation, 0.0f, 0.0f, 1.0f, &normal );
 	VR_Rotate( &vrm.pose.orientation, 1.0f, 0.0f, 0.0f, &right );
 	VR_Rotate( &vrm.pose.orientation, 0.0f, 1.0f, 0.0f, &up );
 
-	if( vr_debug_menupoint.string[0] )
+	if( hand == VR_HAND_RIGHT && vr_debug_menupoint.string[0] )
 	{
-		if( sscanf( vr_debug_menupoint.string, "%f %f", px, py ) != 2 )
+		if( sscanf( vr_debug_menupoint.string, "%f %f", &p->x, &p->y ) != 2 )
 			return false;
 
+		p->aim = 1.0f;
 		if( has_aim )
 		{
-			x = ( *px / VR_MENU_WIDTH - 0.5f ) * w;
-			y = ( 0.5f - *py / VR_MENU_HEIGHT ) * h;
-			vrm.beam_start = aim.position;
-			vrm.beam_end.x = vrm.pose.position.x + right.x * x + up.x * y;
-			vrm.beam_end.y = vrm.pose.position.y + right.y * x + up.y * y;
-			vrm.beam_end.z = vrm.pose.position.z + right.z * x + up.z * y;
-			vrm.beam_hit = true;
-			vrm.beam_valid = true;
+			x = ( p->x / VR_MENU_WIDTH - 0.5f ) * w;
+			y = ( 0.5f - p->y / VR_MENU_HEIGHT ) * h;
+			p->beam_start = aim.position;
+			p->beam_end.x = vrm.pose.position.x + right.x * x + up.x * y;
+			p->beam_end.y = vrm.pose.position.y + right.y * x + up.y * y;
+			p->beam_end.z = vrm.pose.position.z + right.z * x + up.z * y;
+			p->beam_hit = true;
+			p->beam_valid = true;
 		}
-		return true;
+		p->on = p->x >= 0.0f && p->x < VR_MENU_WIDTH && p->y >= 0.0f && p->y < VR_MENU_HEIGHT;
+		return p->on;
 	}
 
 	if( !has_aim )
@@ -1087,12 +1122,12 @@ static qboolean VR_MenuPointer( float *px, float *py )
 	VR_Rotate( &aim.orientation, 0.0f, 0.0f, -1.0f, &dir );
 
 	// a beam that misses the panel ends a short way along the ray
-	vrm.beam_start = aim.position;
-	vrm.beam_end.x = aim.position.x + dir.x * VR_BEAM_MISS;
-	vrm.beam_end.y = aim.position.y + dir.y * VR_BEAM_MISS;
-	vrm.beam_end.z = aim.position.z + dir.z * VR_BEAM_MISS;
-	vrm.beam_hit = false;
-	vrm.beam_valid = true;
+	p->beam_start = aim.position;
+	p->beam_end.x = aim.position.x + dir.x * VR_BEAM_MISS;
+	p->beam_end.y = aim.position.y + dir.y * VR_BEAM_MISS;
+	p->beam_end.z = aim.position.z + dir.z * VR_BEAM_MISS;
+	p->beam_hit = false;
+	p->beam_valid = true;
 
 	denom = VR_Dot( &dir, &normal );
 	if( denom > -0.0001f )
@@ -1111,28 +1146,35 @@ static qboolean VR_MenuPointer( float *px, float *py )
 	x = VR_Dot( &hit, &right );
 	y = VR_Dot( &hit, &up );
 
-	*px = ( x / w + 0.5f ) * VR_MENU_WIDTH;
-	*py = ( 0.5f - y / h ) * VR_MENU_HEIGHT;
+	p->x = ( x / w + 0.5f ) * VR_MENU_WIDTH;
+	p->y = ( 0.5f - y / h ) * VR_MENU_HEIGHT;
 
-	on = *px >= 0.0f && *px < VR_MENU_WIDTH && *py >= 0.0f && *py < VR_MENU_HEIGHT;
-	if( on )
+	// how far past the panel's edge the ray lands, per metre along it:
+	// about the tangent of the angle it misses the panel by
+	ex = Q_max( 0.0f, fabsf( x ) - w * 0.5f );
+	ey = Q_max( 0.0f, fabsf( y ) - h * 0.5f );
+	p->aim = bound( 0.0f, 1.0f - sqrtf( ex * ex + ey * ey ) / ( Q_max( t, 0.1f ) * VR_BEAM_FADE_TAN ), 1.0f );
+
+	p->on = p->x >= 0.0f && p->x < VR_MENU_WIDTH && p->y >= 0.0f && p->y < VR_MENU_HEIGHT;
+	if( p->on )
 	{
-		vrm.beam_end.x = hit.x + vrm.pose.position.x;
-		vrm.beam_end.y = hit.y + vrm.pose.position.y;
-		vrm.beam_end.z = hit.z + vrm.pose.position.z;
-		vrm.beam_hit = true;
+		p->beam_end.x = hit.x + vrm.pose.position.x;
+		p->beam_end.y = hit.y + vrm.pose.position.y;
+		p->beam_end.z = hit.z + vrm.pose.position.z;
+		p->beam_hit = true;
 	}
-	return true;
+	return p->on;
 }
 
-qboolean VR_MenuBeam( XrVector3f *start, XrVector3f *end, qboolean *hit )
+qboolean VR_MenuBeam( int hand, XrVector3f *start, XrVector3f *end, qboolean *hit, float *alpha )
 {
-	if( !vrm.open || !vrm.beam_valid )
+	if( !vrm.open || hand < 0 || hand > 1 || !vrm.ptr[hand].beam_valid || vrm.ptr[hand].beam_alpha <= 0.0f )
 		return false;
 
-	*start = vrm.beam_start;
-	*end = vrm.beam_end;
-	*hit = vrm.beam_hit;
+	*start = vrm.ptr[hand].beam_start;
+	*end = vrm.ptr[hand].beam_end;
+	*hit = vrm.ptr[hand].beam_hit;
+	*alpha = vrm.ptr[hand].beam_alpha;
 	return true;
 }
 
@@ -1606,22 +1648,29 @@ void VR_MenuUpdate( void )
 {
 	double now = Platform_DoubleTime( );
 	float dt = (float)bound( 0.0, now - vrm.dim_time, 0.1 );
-	float trigger = 0.0f, squeeze = 0.0f;
+	float trigger, squeeze;
 	qboolean press = false, release = false, click = false;
+	qboolean hand_press[2] = { false, false }, hand_release[2] = { false, false };
+	int h;
 
 	vrm.dim_time = now;
 
-	VR_HandFingers( VR_HAND_RIGHT, &trigger, &squeeze );
-	if( trigger < VR_MENU_RELEASE )
+	// both triggers click, each with its own hysteresis
+	for( h = 0; h < 2; h++ )
 	{
-		release = vrm.trigger_down;
-		vrm.trigger_down = false;
-		vrm.hold_fire = false;
-	}
-	else if( trigger > VR_MENU_PRESS && !vrm.trigger_down )
-	{
-		vrm.trigger_down = true;
-		press = true;
+		VR_HandFingers( h, &trigger, &squeeze );
+		if( trigger < VR_MENU_RELEASE )
+		{
+			hand_release[h] = vrm.ptr[h].trigger_down;
+			vrm.ptr[h].trigger_down = false;
+			if( h == VR_HAND_RIGHT )
+				vrm.hold_fire = false; // the fire trigger is let go
+		}
+		else if( trigger > VR_MENU_PRESS && !vrm.ptr[h].trigger_down )
+		{
+			vrm.ptr[h].trigger_down = true;
+			hand_press[h] = true;
+		}
 	}
 
 	if( vrm.open && !( vrm.main ? VR_MainMenuAvailable( ) : VR_MenuAvailable( )))
@@ -1647,8 +1696,41 @@ void VR_MenuUpdate( void )
 		return;
 	}
 
-	vrm.cursor_valid = VR_MenuPointer( &vrm.cursor_x, &vrm.cursor_y )
-		&& vrm.cursor_x >= 0.0f && vrm.cursor_x < VR_MENU_WIDTH && vrm.cursor_y >= 0.0f && vrm.cursor_y < VR_MENU_HEIGHT;
+	// both hands point; a beam fades in as its hand turns toward the panel
+	for( h = 0; h < 2; h++ )
+	{
+		float target, rate;
+
+		VR_MenuPointer( h );
+		target = vrm.ptr[h].beam_valid ? vrm.ptr[h].aim : 0.0f;
+		rate = dt / ( target > vrm.ptr[h].beam_alpha ? VR_BEAM_FADE_IN : VR_BEAM_FADE_OUT );
+		if( target > vrm.ptr[h].beam_alpha )
+			vrm.ptr[h].beam_alpha = Q_min( target, vrm.ptr[h].beam_alpha + rate );
+		else vrm.ptr[h].beam_alpha = Q_max( target, vrm.ptr[h].beam_alpha - rate );
+	}
+
+	// one hand points and clicks at a time: a trigger pulled on the panel
+	// hands it over, and so does the pointing hand leaving the panel while
+	// the other one is on it
+	for( h = 0; h < 2; h++ )
+	{
+		if( hand_press[h] && vrm.ptr[h].on && h != vrm.hand )
+		{
+			vrm.hand = h;
+			vrm.pressed = -1;
+		}
+	}
+	if( !vrm.ptr[vrm.hand].on && vrm.ptr[!vrm.hand].on )
+	{
+		vrm.hand = !vrm.hand;
+		vrm.pressed = -1;
+	}
+	press = hand_press[vrm.hand];
+	release = hand_release[vrm.hand];
+
+	vrm.cursor_valid = vrm.ptr[vrm.hand].on;
+	vrm.cursor_x = vrm.ptr[vrm.hand].x;
+	vrm.cursor_y = vrm.ptr[vrm.hand].y;
 
 	{
 		int part = 0;
@@ -1664,7 +1746,7 @@ void VR_MenuUpdate( void )
 			if( hover >= 0 )
 			{
 				VR_MenuSound( VR_SND_MOVE );
-				VR_Haptic( VR_HAND_RIGHT, 0.015f, 0.25f );
+				VR_Haptic( vrm.hand, 0.015f, 0.25f );
 				Con_Reportf( "VR: menu pointing at %s\n", vr_menu_pages[vrm.page].items[hover].label );
 			}
 		}
@@ -1676,7 +1758,7 @@ void VR_MenuUpdate( void )
 	{
 		vrm.pressed = vrm.hover;
 		vrm.pressed_part = vrm.hover_part;
-		VR_Haptic( VR_HAND_RIGHT, 0.02f, 0.4f );
+		VR_Haptic( vrm.hand, 0.02f, 0.4f );
 	}
 	if( release )
 	{
@@ -1700,7 +1782,7 @@ void VR_MenuUpdate( void )
 			VR_MenuSound( VR_SND_DENY );
 		else if( item->action != VR_MA_OPTION )
 			VR_MenuSound( VR_SND_SELECT );
-		VR_Haptic( VR_HAND_RIGHT, 0.04f, 0.6f );
+		VR_Haptic( vrm.hand, 0.04f, 0.6f );
 		Con_Reportf( "VR: menu: %s\n", item->label );
 		VR_MenuActivate( index, vrm.hover_part, item->action );
 	}
@@ -2237,10 +2319,19 @@ void VR_MenuDraw( int vw, int vh )
 
 	// the pointer: a small cross like the HUD's crosshair, never faded
 	vrm.fade = 1.0f;
-	if( vrm.cursor_valid )
+	// a cross where each hand points, the pointing hand's brighter
 	{
-		VR_MenuFill( vrm.cursor_x - 9, vrm.cursor_y - 2, 18, 4, 255 );
-		VR_MenuFill( vrm.cursor_x - 2, vrm.cursor_y - 9, 4, 18, 255 );
+		int h;
+
+		for( h = 0; h < 2; h++ )
+		{
+			int a = h == vrm.hand ? 255 : 110;
+
+			if( !vrm.ptr[h].on )
+				continue;
+			VR_MenuFill( vrm.ptr[h].x - 9, vrm.ptr[h].y - 2, 18, 4, a );
+			VR_MenuFill( vrm.ptr[h].x - 2, vrm.ptr[h].y - 9, 4, 18, a );
+		}
 	}
 }
 
@@ -2261,14 +2352,24 @@ void VR_MenuInfo( void )
 		Con_Printf( "VR: menu panel at %.2f %.2f %.2f (play space, m), facing yaw %.0f (0 = the play space's forward)\n",
 			vrm.pose.position.x, vrm.pose.position.y, vrm.pose.position.z,
 			RAD2DEG( 2.0f * atan2f( vrm.pose.orientation.y, vrm.pose.orientation.w )));
-	if( vrm.open && vrm.beam_valid )
-		Con_Printf( "VR: laser beam from %.2f %.2f %.2f to %.2f %.2f %.2f (play space, m), %.2f m long, %s\n",
-			vrm.beam_start.x, vrm.beam_start.y, vrm.beam_start.z, vrm.beam_end.x, vrm.beam_end.y, vrm.beam_end.z,
-			sqrtf(( vrm.beam_end.x - vrm.beam_start.x ) * ( vrm.beam_end.x - vrm.beam_start.x )
-				+ ( vrm.beam_end.y - vrm.beam_start.y ) * ( vrm.beam_end.y - vrm.beam_start.y )
-				+ ( vrm.beam_end.z - vrm.beam_start.z ) * ( vrm.beam_end.z - vrm.beam_start.z )),
-			vrm.beam_hit ? "ends on the panel" : "misses the panel" );
-	else Con_Printf( "VR: no laser beam\n" );
+	if( vrm.open )
+		Con_Printf( "VR: the %s hand points and clicks\n", vrm.hand == VR_HAND_LEFT ? "left" : "right" );
+	{
+		int h;
+
+		for( h = 0; h < 2; h++ )
+		{
+			const char *name = h == VR_HAND_LEFT ? "left" : "right";
+			XrVector3f a = vrm.ptr[h].beam_start, b = vrm.ptr[h].beam_end;
+
+			if( vrm.open && vrm.ptr[h].beam_valid )
+				Con_Printf( "VR: %s laser beam from %.2f %.2f %.2f to %.2f %.2f %.2f (play space, m), %.2f m long, %s, aim %.2f, alpha %.2f\n",
+					name, a.x, a.y, a.z, b.x, b.y, b.z,
+					sqrtf(( b.x - a.x ) * ( b.x - a.x ) + ( b.y - a.y ) * ( b.y - a.y ) + ( b.z - a.z ) * ( b.z - a.z )),
+					vrm.ptr[h].beam_hit ? "ends on the panel" : "misses the panel", vrm.ptr[h].aim, vrm.ptr[h].beam_alpha );
+			else Con_Printf( "VR: no %s laser beam\n", name );
+		}
+	}
 	Con_Printf( "VR: menu art: selection frame %s, divider %s, scanlines %s, arrows %s, buttons %s (%d)\n",
 		vrm.selection.sprite ? vrm.selection.sprite->name : "missing",
 		vrm.divider.sprite ? vrm.divider.sprite->name : "missing",
@@ -2291,7 +2392,7 @@ void VR_MenuInit( void )
 	Cvar_RegisterVariable( &vr_debug_menupoint );
 	Cmd_AddCommand( "vr_pausemenu", VR_Menu_f, "open or close the VR pause menu (or the main menu on its scene)" );
 	Cmd_AddCommand( "vr_mainmenu_place", VR_MainMenuPlace_f, "move the player to vr_mainmenu_scene's spot now, on a background map (to try spots, also without VR)" );
-	Cmd_AddCommand( "vr_debug_menuclick", VR_DebugMenuClick_f, "developer: click the VR menu once, as if the right trigger was pulled" );
+	Cmd_AddCommand( "vr_debug_menuclick", VR_DebugMenuClick_f, "developer: click the VR menu once, as if the pointing hand's trigger was pulled" );
 }
 
 #endif // XASH_OPENXR

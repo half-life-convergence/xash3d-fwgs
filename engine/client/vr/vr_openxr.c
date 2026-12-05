@@ -267,10 +267,11 @@ static struct
 	// the pause menu's panel (vr_menu.c draws it into panel_swapchain), submitted over the eyes
 	qboolean menu_drawn; // the menu's image holds this opening's menu
 
-	// the menu's laser beam in the world, this frame, see VR_DrawTransparent
-	qboolean beam_valid;
-	qboolean beam_hit; // ends on the panel
-	vec3_t   beam_start, beam_end;
+	// the menu's laser beams in the world, this frame, per hand, see VR_DrawTransparent
+	qboolean beam_valid[2];
+	qboolean beam_hit[2]; // ends on the panel
+	float    beam_alpha[2]; // 0..1, fades in as the hand points toward the panel
+	vec3_t   beam_start[2], beam_end[2];
 	qboolean in_eye_pass; // an eye is being drawn right now
 	vec3_t   eye_origin; // ... from here
 
@@ -1676,18 +1677,22 @@ static void VR_PlayToWorld( const ref_viewpass_t *rvp, const vec3_t head, const 
 /*
 VR_UpdateBeam
 
-The menu's laser beam for this frame, from the play space into the world.
+The menu's laser beams for this frame, from the play space into the world.
 */
 static void VR_UpdateBeam( const ref_viewpass_t *rvp, const vec3_t head )
 {
 	XrVector3f start, end;
+	int hand;
 
-	vr.beam_valid = VR_MenuBeam( &start, &end, &vr.beam_hit );
-	if( !vr.beam_valid )
-		return;
+	for( hand = 0; hand < 2; hand++ )
+	{
+		vr.beam_valid[hand] = VR_MenuBeam( hand, &start, &end, &vr.beam_hit[hand], &vr.beam_alpha[hand] );
+		if( !vr.beam_valid[hand] )
+			continue;
 
-	VR_PlayToWorld( rvp, head, &start, vr.beam_start );
-	VR_PlayToWorld( rvp, head, &end, vr.beam_end );
+		VR_PlayToWorld( rvp, head, &start, vr.beam_start[hand] );
+		VR_PlayToWorld( rvp, head, &end, vr.beam_end[hand] );
+	}
 }
 
 #define VR_BEAM_WIDTH 0.2f // game units, about 5 mm
@@ -1695,47 +1700,58 @@ static void VR_UpdateBeam( const ref_viewpass_t *rvp, const vec3_t head )
 /*
 VR_DrawTransparent
 
-The laser beam: a thin additive strip in the HUD's orange from the
-controller toward the panel, turned to face the eye being drawn. It's
-depth tested, so walls hide it, and the panel (a quad layer over the
-eyes) covers its end; the cross on the panel shows where it lands. A
-beam that misses fades out along its length.
+The laser beams, one per hand: thin additive strips in the HUD's orange
+from the controller toward the panel, turned to face the eye being drawn.
+They're depth tested, so walls hide them, and the panel (a quad layer
+over the eyes) covers their ends; the crosses on the panel show where
+they land. A beam that misses fades out along its length, and a whole
+beam fades in as its hand turns toward the panel (VR_MenuPointer).
 */
 void VR_DrawTransparent( void )
 {
 	vec3_t dir, to_eye, side, a, b, c, d;
-	int white;
+	int white, hand;
 
-	if( !vr.in_eye_pass || !vr.beam_valid )
+	if( !vr.in_eye_pass || ( !vr.beam_valid[0] && !vr.beam_valid[1] ))
 		return;
-
-	VectorSubtract( vr.beam_end, vr.beam_start, dir );
-	VectorSubtract( vr.eye_origin, vr.beam_start, to_eye );
-	CrossProduct( dir, to_eye, side );
-	if( VectorNormalizeLength( side ) < 0.0001f )
-		return; // looking straight down the beam
 
 	white = ref.dllFuncs.GL_FindTexture( REF_WHITE_TEXTURE );
 	if( !white )
 		return;
 
-	VectorScale( side, VR_BEAM_WIDTH * 0.5f, side );
-	VectorAdd( vr.beam_start, side, a );
-	VectorSubtract( vr.beam_start, side, b );
-	VectorSubtract( vr.beam_end, side, c );
-	VectorAdd( vr.beam_end, side, d );
-
 	ref.dllFuncs.GL_Bind( XASH_TEXTURE0, white );
 	ref.dllFuncs.TriRenderMode( kRenderTransAdd );
 	ref.dllFuncs.CullFace( TRI_NONE );
-	ref.dllFuncs.Begin( TRI_QUADS );
-	ref.dllFuncs.Color4ub( 255, 160, 0, 220 );
-	ref.dllFuncs.Vertex3fv( a );
-	ref.dllFuncs.Vertex3fv( b );
-	ref.dllFuncs.Color4ub( 255, 160, 0, vr.beam_hit ? 160 : 0 );
-	ref.dllFuncs.Vertex3fv( c );
-	ref.dllFuncs.Vertex3fv( d );
-	ref.dllFuncs.End( );
+
+	for( hand = 0; hand < 2; hand++ )
+	{
+		float alpha = bound( 0.0f, vr.beam_alpha[hand], 1.0f );
+
+		if( !vr.beam_valid[hand] || alpha <= 0.0f )
+			continue;
+
+		VectorSubtract( vr.beam_end[hand], vr.beam_start[hand], dir );
+		VectorSubtract( vr.eye_origin, vr.beam_start[hand], to_eye );
+		CrossProduct( dir, to_eye, side );
+		if( VectorNormalizeLength( side ) < 0.0001f )
+			continue; // looking straight down the beam
+
+		VectorScale( side, VR_BEAM_WIDTH * 0.5f, side );
+		VectorAdd( vr.beam_start[hand], side, a );
+		VectorSubtract( vr.beam_start[hand], side, b );
+		VectorSubtract( vr.beam_end[hand], side, c );
+		VectorAdd( vr.beam_end[hand], side, d );
+
+		ref.dllFuncs.Begin( TRI_QUADS );
+		ref.dllFuncs.Color4ub( 255, 160, 0, (int)( 220 * alpha ));
+		ref.dllFuncs.Vertex3fv( a );
+		ref.dllFuncs.Vertex3fv( b );
+		ref.dllFuncs.Color4ub( 255, 160, 0, vr.beam_hit[hand] ? (int)( 160 * alpha ) : 0 );
+		ref.dllFuncs.Vertex3fv( c );
+		ref.dllFuncs.Vertex3fv( d );
+		ref.dllFuncs.End( );
+	}
+
 	ref.dllFuncs.CullFace( TRI_FRONT );
 	ref.dllFuncs.TriRenderMode( kRenderNormal );
 }
@@ -3519,8 +3535,20 @@ the room, so looking around behaves like the real world. VR_PoseAhead
 goes where the head faces; VR_PoseForward goes along the play space's
 forward, which is where the player's body faces in the game (a menu
 scene's chosen view), whichever way the head happens to look.
+
+VR_PoseMenu is VR_PoseAhead or VR_PoseForward at the player's standing
+eye height instead of the head's height right now, so a menu opened while
+crouching, leaning or looking at the floor still comes up where a
+standing player looks. Standing height is the game's eye height mapped
+into the room through vr_heightoffset (VR_Calibrate_f), so seated players
+who calibrated get it at their seated eye height.
 */
-static void VR_PoseInFront( float distance, float drop, qboolean head_facing, XrPosef *out )
+static float VR_StandingEyeHeight( void )
+{
+	return VR_DUCK_EYE_STAND / Q_max( 1.0f, vr_worldscale.value ) - vr_heightoffset.value;
+}
+
+static void VR_PoseInFront( float distance, float drop, qboolean head_facing, qboolean standing, XrPosef *out )
 {
 	static const XrVector3f xr_forward = { 0.0f, 0.0f, -1.0f };
 	XrVector3f head = { 0.0f, 1.6f, 0.0f }, f = { 0.0f, 0.0f, -1.0f }, axis;
@@ -3545,7 +3573,7 @@ static void VR_PoseInFront( float distance, float drop, qboolean head_facing, Xr
 	}
 
 	out->position.x = head.x + f.x * distance;
-	out->position.y = head.y - drop;
+	out->position.y = ( standing ? VR_StandingEyeHeight( ) : head.y ) - drop;
 	out->position.z = head.z + f.z * distance;
 
 	// a quad faces along its +Z: turn around Y so -Z points away from the head
@@ -3558,12 +3586,17 @@ static void VR_PoseInFront( float distance, float drop, qboolean head_facing, Xr
 
 void VR_PoseAhead( float distance, float drop, XrPosef *out )
 {
-	VR_PoseInFront( distance, drop, true, out );
+	VR_PoseInFront( distance, drop, true, false, out );
 }
 
 void VR_PoseForward( float distance, float drop, XrPosef *out )
 {
-	VR_PoseInFront( distance, drop, false, out );
+	VR_PoseInFront( distance, drop, false, false, out );
+}
+
+void VR_PoseMenu( float distance, float drop, qboolean head_facing, XrPosef *out )
+{
+	VR_PoseInFront( distance, drop, head_facing, true, out );
 }
 
 /*

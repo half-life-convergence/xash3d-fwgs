@@ -50,6 +50,7 @@ qboolean VR_HandAimPose( int hand, XrPosef *out ); // a hand's aim pose in the p
 void VR_PoseAhead( float distance, float drop, XrPosef *out ); // level, distance metres in front of where the head faces, drop metres below the eyes, facing the head
 qboolean VR_ShowingLoad( void ); // the loading panel is up or the eyes are fading in after it
 void VR_PoseForward( float distance, float drop, XrPosef *out ); // the same, along the play space's forward (where the body faces in the game) instead of the head's
+void VR_PoseMenu( float distance, float drop, qboolean head_facing, XrPosef *out ); // VR_PoseAhead (head_facing) or VR_PoseForward, at the standing eye height instead of the head's
 
 // vr_menu.c: the pause menu, a panel in the room (its own quad layer)
 #define VR_MENU_WIDTH    1280 // panel image, pixels: all of the panel swapchain (vr_openxr.c's VR_PANEL_WIDTH)
@@ -60,7 +61,7 @@ void VR_PoseForward( float distance, float drop, XrPosef *out ); // the same, al
 #define VR_MENU_BACKDROP 0.5f // panel alpha behind the drawing (premultiplied: darkens the world behind it)
 void VR_MenuInit( void );        // registers its cvars and commands, from VR_Init
 void VR_LoadMenuAssets( void );  // with the map, from VR_LoadModels
-void VR_MenuButton( void );      // the controller's menu button went down
+void VR_MenuButton( void );      // a controller's menu button went down
 void VR_MenuUpdate( void );      // once a frame after the controllers are read, from VR_PreCreateMove
 qboolean VR_MenuOpen( void );
 qboolean VR_MainMenuOpen( void ); // the open menu is the main menu, over its background map
@@ -69,7 +70,8 @@ void VR_MainMenuStart( void );   // loads the main menu's scene at Half-Life's m
 qboolean VR_MenuHoldsFire( void ); // the menu closed with the trigger still pulled
 float VR_MenuDim( void );        // how dark the world is behind the menu, 0..1
 const XrPosef *VR_MenuPose( void ); // the panel's center in the play space
-qboolean VR_MenuBeam( XrVector3f *start, XrVector3f *end, qboolean *hit ); // the laser beam in the play space while the menu is up; hit: it ends on the panel
+qboolean VR_MenuBeam( int hand, XrVector3f *start, XrVector3f *end, qboolean *hit, float *alpha ); // a hand's laser beam in the play space while the menu is up and it shows; hit: it ends on the panel, alpha: 0..1 fade
+qboolean VR_MenuBackButton( void ); // the B button: back a page, or close the pause menu; false if no menu is up
 void VR_MenuDraw( int vw, int vh ); // into a vw x vh viewport, renderer in 2D mode
 qboolean VR_MenuAlphaOnly( qboolean on ); // while VR_MenuDraw draws the panel: draws write only alpha (to make a picture opaque); false elsewhere
 void VR_MenuInfo( void );        // for vr_info

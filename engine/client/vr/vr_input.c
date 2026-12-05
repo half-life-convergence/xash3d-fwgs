@@ -143,6 +143,7 @@ static const vr_binding_t vr_bindings_index[] =
 	{ VR_ACT_USE, "/user/hand/left/input/a/click" },
 	{ VR_ACT_NEXTWEAPON, "/user/hand/left/input/b/click" }, // crouch is on the right stick
 	{ VR_ACT_MENU, "/user/hand/left/input/thumbstick/click" },
+	{ VR_ACT_MENU, "/user/hand/right/input/thumbstick/click" }, // the turn stick's click is free; either stick opens the menu
 };
 
 static const vr_binding_t vr_bindings_touch[] =
@@ -157,7 +158,7 @@ static const vr_binding_t vr_bindings_touch[] =
 	{ VR_ACT_RELOAD, "/user/hand/right/input/b/click" },
 	{ VR_ACT_USE, "/user/hand/left/input/x/click" },
 	{ VR_ACT_NEXTWEAPON, "/user/hand/left/input/y/click" }, // crouch is on the right stick
-	{ VR_ACT_MENU, "/user/hand/left/input/menu/click" },
+	{ VR_ACT_MENU, "/user/hand/left/input/menu/click" }, // the right controller's only button left is the system one, which the runtime keeps
 };
 
 static const vr_binding_t vr_bindings_simple[] =
@@ -166,6 +167,7 @@ static const vr_binding_t vr_bindings_simple[] =
 	{ VR_ACT_FIRE, "/user/hand/right/input/select/click" },
 	{ VR_ACT_USE, "/user/hand/left/input/select/click" },
 	{ VR_ACT_MENU, "/user/hand/left/input/menu/click" },
+	{ VR_ACT_MENU, "/user/hand/right/input/menu/click" },
 };
 
 static const struct
@@ -198,6 +200,8 @@ static struct
 
 	// edge tracking
 	qboolean     menu_was_down;
+	qboolean     back_was_down; // B (reload) or the left B/Y (next weapon), which step back in the menu
+	qboolean     back_hold; // B closed the menu: no reload until it's let go
 	qboolean     nextweapon_was_down;
 	qboolean     flashlight_pending; // switched at the temple, VR_CreateMove sends impulse 100
 	qboolean     headlamp_pull; // the left trigger was pulled at the head flashlight's switch and is still held
@@ -628,10 +632,26 @@ void VR_PreCreateMove( float frametime )
 
 	VR_ReadActions( );
 
-	// menu on press: the VR pause menu in a game, Half-Life's 2D menu elsewhere
+	// menu on press (either controller's): the VR pause menu in a game,
+	// Half-Life's 2D menu elsewhere
 	if( vri.menu && !vri.menu_was_down )
 		VR_MenuButton( );
 	vri.menu_was_down = vri.menu;
+
+	// B on either controller (reload on the right, next weapon on the left)
+	// steps back a page in the menu and closes the pause menu from its first
+	// page. When it closes the menu the button is still down: it mustn't
+	// also reload or switch weapons as the game comes back.
+	{
+		qboolean back = FBitSet( vri.buttons, IN_RELOAD ) || vri.nextweapon;
+
+		if( back && !vri.back_was_down && VR_MenuBackButton( ))
+		{
+			vri.back_hold = true;
+			vri.nextweapon_was_down = vri.nextweapon;
+		}
+		vri.back_was_down = back;
+	}
 
 	// the pause menu takes the right hand and the trigger; while it's up
 	// nothing else of the game reacts to the controllers
@@ -873,6 +893,14 @@ void VR_CreateMove( usercmd_t *cmd )
 
 	{
 		int buttons = VR_CrouchButtons( cmd->buttons );
+
+		// B stepped back in the menu: no reload from it until it's let go
+		if( vri.back_hold )
+		{
+			if( FBitSet( buttons, IN_RELOAD ) || vri.nextweapon )
+				ClearBits( buttons, IN_RELOAD );
+			else vri.back_hold = false;
+		}
 
 		// with reloading by hand the reload button drops the magazine
 		if( vri.reload_debug_press )
