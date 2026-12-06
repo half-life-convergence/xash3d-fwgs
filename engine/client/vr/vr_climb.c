@@ -64,6 +64,7 @@ GNU General Public License for more details.
 #define VR_CLIMB_PRESS_SPEED 64.0f // units a second the box is drawn into the ladder while climbing...
 #define VR_CLIMB_PRESS_OWED  4.0f  // ... with at most this much of it not yet seen to move the box
 #define VR_CLIMB_PRESS_LEAK  8.0f  // units a second of that forgotten (the box was blocked)
+#define VR_CLIMB_PRESS_YIELD 4.0f  // the hand pushing the box back this far (net) from the ladder stops it for the climb
 
 static CVAR_DEFINE_AUTO( vr_ladders, "1", FCVAR_ARCHIVE, "climb ladders by gripping them hand over hand; 0 = the original ladders (walk onto one, move with the stick)" );
 
@@ -91,6 +92,7 @@ static struct
 	float    press_owed; // units the box was asked to move into the ladder and wasn't yet seen to
 	float    press_last; // the box's origin along the ladder's thin axis last command
 	qboolean press_valid; // press_last is set
+	float    press_away; // units the hand pushed the box back from the ladder this climb, net
 
 	qboolean jump_was_down;
 	float    climbed; // units moved by climbing since the last grab, for vr_info
@@ -115,6 +117,7 @@ static void VR_ClimbLetGo( void )
 	vrc.mantle_blocked = false;
 	vrc.press_valid = false;
 	vrc.press_owed = 0.0f;
+	vrc.press_away = 0.0f;
 	VectorClear( vrc.carry );
 }
 
@@ -512,6 +515,7 @@ void VR_UpdateClimb( const qboolean valid[2], const vec3_t tracked[2], const vec
 				vrc.mantle_blocked = false;
 				vrc.press_valid = false;
 				vrc.press_owed = 0.0f;
+				vrc.press_away = 0.0f;
 			}
 			vrc.holding[hand] = true;
 			vrc.hand = hand; // the newest grip climbs
@@ -572,7 +576,9 @@ the box is in front of it (not beside its end). The head stays where it
 is: what the box is seen to move toward the ladder goes into the room
 scale gap (VR_RoomShift), so the view doesn't slide; what's asked for
 but not seen (the box is blocked) is at most VR_CLIMB_PRESS_OWED, and
-leaks away.
+leaks away. Once the hand pushes the box back from the ladder (more than
+VR_CLIMB_PRESS_YIELD, net), it stops for the rest of the climb: the
+player leans back as far as the arm takes them.
 */
 static void VR_ClimbPress( float dt, vec3_t move )
 {
@@ -599,6 +605,13 @@ static void VR_ClimbPress( float dt, vec3_t move )
 	vrc.press_owed = Q_max( 0.0f, vrc.press_owed - VR_CLIMB_PRESS_LEAK * dt );
 	vrc.press_last = o;
 	vrc.press_valid = true;
+
+	// the hand pushed the player back (net, so tracking jitter and pulls
+	// that wobble don't count): let them, for the rest of the climb
+	if( vrc.press_away <= VR_CLIMB_PRESS_YIELD )
+		vrc.press_away = Q_max( 0.0f, vrc.press_away - move[axis] * dir );
+	if( vrc.press_away > VR_CLIMB_PRESS_YIELD )
+		return;
 
 	// in front of the ladder, not beside its end
 	if( left <= 0.0f || cl.simorg[other] + 16.0f < vrc.absmin[other] || cl.simorg[other] - 16.0f > vrc.absmax[other] )
@@ -1185,8 +1198,9 @@ void VR_ClimbInfo( void )
 		Con_Printf( "VR: ladders: getting off ladder %d (box bottom to %.1f, %.1f of %.0f forward)\n",
 			vrc.ladder, vrc.mantle_top, vrc.mantle_done, vrc.mantle_forward );
 	else if( vrc.hand >= 0 )
-		Con_Printf( "VR: ladders: on ladder %d (top %.1f), holding with %s%s, climbed %.1f units\n", vrc.ladder, vrc.absmax[2],
-			vrc.holding[VR_HAND_LEFT] ? "left " : "", vrc.holding[VR_HAND_RIGHT] ? "right " : "", vrc.climbed );
+		Con_Printf( "VR: ladders: on ladder %d (top %.1f), holding with %s%s, climbed %.1f units, %s\n", vrc.ladder, vrc.absmax[2],
+			vrc.holding[VR_HAND_LEFT] ? "left " : "", vrc.holding[VR_HAND_RIGHT] ? "right " : "", vrc.climbed,
+			vrc.press_away > VR_CLIMB_PRESS_YIELD ? "pushed back from it (no longer drawn in)" : "drawn into it" );
 	else
 		Con_Printf( "VR: ladders: not holding one (last climb %.1f units)\n", vrc.climbed );
 }

@@ -396,7 +396,7 @@ static CVAR_DEFINE_AUTO( vr_grab_needgrip, "1", FCVAR_ARCHIVE, "the off hand tak
 static CVAR_DEFINE_AUTO( vr_recoil, "1", FCVAR_ARCHIVE, "how hard shots kick the gun hand: 1 = Half-Life's punch per weapon, 0 = no kick" );
 static CVAR_DEFINE_AUTO( vr_recoil_pending, "0", 0, "internal: degrees of punch the client's weapon events added since the last frame; only the value is used, the string isn't kept up to date" );
 static CVAR_DEFINE_AUTO( vr_twohanded, "1", FCVAR_ARCHIVE, "while the off hand holds a weapon's grab point, the weapon aims along the line between the hands" );
-static CVAR_DEFINE_AUTO( vr_debug_handlift, "0 0", 0, "developer: with vr_debug_hands, raise the fake hands by \"left right\" metres, to test climbing without controllers" );
+static CVAR_DEFINE_AUTO( vr_debug_handlift, "0 0", 0, "developer: with vr_debug_hands, raise the fake hands by \"left right\" metres (and push both forward by a third value), to test climbing without controllers" );
 static CVAR_DEFINE_AUTO( vr_debug_offhand, "", 0, "developer: with vr_debug_hands, put the left hand at \"forward right up\" game units from the right hand, in the gun's axes" );
 static CVAR_DEFINE_AUTO( vr_weapon_length, "12", FCVAR_ARCHIVE, "for weapon models without a muzzle point that aren't in the built-in table: how far they reach past the hand along the aim, game units" );
 static CVAR_DEFINE_AUTO( vr_loadfade, "0.5", FCVAR_ARCHIVE, "seconds the view takes to fade in after loading, 0 = no fade" );
@@ -2205,16 +2205,17 @@ static void VR_FakeHandPose( int hand, XrPosef *out )
 	if( len < 0.001f ) { f.x = 0.0f; f.z = -1.0f; len = 1.0f; }
 	f.x /= len; f.z /= len;
 
-	// right = forward x up = ( -f.z, 0, f.x )
-	out->position.x = head.x + side * -f.z + 0.45f * f.x;
-	out->position.y = head.y - 0.2f;
 	{
-		float lift[2] = { 0.0f, 0.0f };
+		float lift[3] = { 0.0f, 0.0f, 0.0f }, reach;
 
-		if( sscanf( vr_debug_handlift.string, "%f %f", &lift[0], &lift[1] ) >= 1 )
-			out->position.y += lift[hand == VR_HAND_RIGHT ? 1 : 0];
+		sscanf( vr_debug_handlift.string, "%f %f %f", &lift[0], &lift[1], &lift[2] );
+		reach = 0.45f + lift[2];
+
+		// right = forward x up = ( -f.z, 0, f.x )
+		out->position.x = head.x + side * -f.z + reach * f.x;
+		out->position.y = head.y - 0.2f + lift[hand == VR_HAND_RIGHT ? 1 : 0];
+		out->position.z = head.z + side * f.x + reach * f.z;
 	}
-	out->position.z = head.z + side * f.x + 0.45f * f.z;
 
 	// yaw only, around +Y, so that -Z turns into f
 	theta = atan2f( -f.x, -f.z );
