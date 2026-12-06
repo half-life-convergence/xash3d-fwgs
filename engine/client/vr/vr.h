@@ -70,6 +70,11 @@ int VR_RenderEyes( const struct ref_viewpass_s *rvp );
 // so the sound listener follows the real head instead of the body camera
 void VR_ListenerView( struct ref_viewpass_s *rvp );
 
+// the water level the underwater fog and sound go by: in frames whose eyes
+// were drawn, 3 when the real head is in water and at most 2 when it isn't,
+// whatever the game body's eyes say; otherwise the given (body) level
+int VR_WaterLevel( int waterlevel );
+
 // room scale, called by CL_CreateCmd and after the first prediction of a
 // command: the request rides in usercmd_t.impact_position, pm_shared
 // writes back how far the player really moved

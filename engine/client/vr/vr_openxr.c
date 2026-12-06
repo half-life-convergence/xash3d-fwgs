@@ -296,6 +296,8 @@ static struct
 
 	// the head center in the world, this frame, for the sound listener
 	vec3_t   head_origin;
+	qboolean head_in_water; // the head center is in water, slime or lava (VR_WaterLevel)
+	int      head_water_frame; // host.framecount it was checked in
 	vec3_t   head_angles;
 
 	// loading panel: while the game loads, the headset gets only a
@@ -3680,6 +3682,13 @@ static int VR_RenderEyesTimed( const ref_viewpass_t *rvp )
 
 		VR_EyeView( rvp, &center, head, vr.head_origin, vr.head_angles );
 	}
+	{
+		// underwater fog and sound follow the real head, not the body's eyes
+		int contents = PM_CL_PointContents( vr.head_origin, NULL );
+
+		vr.head_in_water = contents <= CONTENTS_WATER && contents > CONTENTS_TRANSLUCENT;
+		vr.head_water_frame = host.framecount;
+	}
 	VR_UpdateHands( rvp, head ); // after the head center, the hands keep out of the head
 	VR_UpdateFlashlight( ); // from the hand just placed
 	VR_UpdateBeam( rvp, head );
@@ -5027,6 +5036,8 @@ static void VR_Info_f( void )
 			vr.head_origin[0], vr.head_origin[1], vr.head_origin[2],
 			vr.head_angles[0], vr.head_angles[1], vr.head_angles[2],
 			snd.origin[0], snd.origin[1], snd.origin[2] );
+		Con_Printf( "VR: head %s water (body waterlevel %d, fog and sound use %d)\n",
+			vr.head_in_water ? "in" : "out of", cl.local.waterlevel, VR_WaterLevel( cl.local.waterlevel ));
 		if( vr.muzzle_model )
 			Con_Printf( "VR: %s muzzle %.1f %.1f %.1f from the hand (%s)\n", vr.muzzle_model->name,
 				vr.muzzle_local[0], vr.muzzle_local[1], vr.muzzle_local[2], vr.muzzle_measured ? "from the model's shape" : "length table" );
@@ -5124,6 +5135,16 @@ qboolean VR_HandPitch( int hand, float *pitch )
 
 	*pitch = vr.hand_pitch[hand];
 	return true;
+}
+
+int VR_WaterLevel( int waterlevel )
+{
+	if( !vr.running || vr.head_water_frame != host.framecount )
+		return waterlevel; // no eyes this frame: menus, loading, no headset
+
+	if( vr.head_in_water )
+		return 3;
+	return Q_min( waterlevel, 2 );
 }
 
 void VR_ListenerView( struct ref_viewpass_s *rvp )

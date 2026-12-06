@@ -15,6 +15,9 @@ GNU General Public License for more details.
 
 #include "common.h"
 #include "client.h"
+#if XASH_OPENXR
+#include "vr/vr.h"
+#endif
 #include "library.h"
 #include "platform/platform.h"
 
@@ -169,7 +172,11 @@ intptr_t CL_RenderGetParm( const int parm, const int arg, const qboolean checkRe
 		case PARM_PLAYING_DEMO:
 			return cls.demoplayback;
 		case PARM_WATER_LEVEL:
+#if XASH_OPENXR
+			return VR_WaterLevel( cl.local.waterlevel ); // the real head's, for the underwater fog
+#else
 			return cl.local.waterlevel;
+#endif
 		case PARM_LOCAL_HEALTH:
 			return cl.local.health;
 		case PARM_SINGLEPLAYER_GAME:

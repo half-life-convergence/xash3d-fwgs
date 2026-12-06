@@ -17,6 +17,9 @@ GNU General Public License for more details.
 #include "common.h"
 #include "client.h"
 #include "sound.h"
+#if XASH_OPENXR
+#include "vr/vr.h"
+#endif
 
 #define MAX_ROOM_TYPES   ARRAYSIZE( rgsxpre )
 #define MAX_MONO_DELAY   0.4f
@@ -803,7 +806,11 @@ static void SX_CheckPresets( void )
 		ClearBits( dsp_coeff_table.flags, FCVAR_CHANGED );
 	}
 
+#if XASH_OPENXR
+	idsp_room = VR_WaterLevel( cl.local.waterlevel ) > 2 ? roomwater_type.value : room_type.value; // the real head's
+#else
 	idsp_room = cl.local.waterlevel > 2 ? roomwater_type.value : room_type.value;
+#endif
 
 	// don't pass invalid presets
 	idsp_room = bound( 0, idsp_room, MAX_ROOM_TYPES );
