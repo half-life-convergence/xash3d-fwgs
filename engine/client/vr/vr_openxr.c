@@ -403,6 +403,7 @@ static CVAR_DEFINE_AUTO( vr_roomscale, "1", FCVAR_ARCHIVE, "walking in the real 
 static CVAR_DEFINE_AUTO( vr_renderscale, "1.0", FCVAR_ARCHIVE, "eye resolution relative to what the headset recommends, 0.5 to 2" );
 static CVAR_DEFINE_AUTO( vr_msaa, "4", FCVAR_ARCHIVE, "multisample anti-aliasing samples for the eyes, 0 = off" );
 static CVAR_DEFINE_AUTO( vr_handweapon, "1", FCVAR_ARCHIVE, "the weapon follows the right hand instead of the camera" );
+static CVAR_DEFINE_AUTO( vr_handpitch, "0", FCVAR_ARCHIVE, "degrees the hands and the held weapon (and so the aim of shots) are tipped forward from the controller's aim pose; negative tips them back" );
 static CVAR_DEFINE_AUTO( vr_debug_headmove, "0 0", 0, "developer: move the tracked head by \"forward left\" metres in the play space, to test room scale without a headset" );
 static CVAR_DEFINE_AUTO( vr_crouchheight, "1.2", FCVAR_ARCHIVE, "the player ducks when the real head is lower than this many metres (after vr_heightoffset); 0 = no physical crouching" );
 static CVAR_DEFINE_AUTO( vr_stairsmooth, "1", FCVAR_ARCHIVE, "smooth the view up and down stairs and steps instead of popping" );
@@ -2463,6 +2464,24 @@ static void VR_FakeHandPose( int hand, XrPosef *out )
 }
 
 /*
+VR_LocalPitch
+
+Turns an orientation around its own right axis (+X) by degrees: positive
+tilts its forward (-Z) up, OpenXR style.
+*/
+static void VR_LocalPitch( XrQuaternionf *q, float degrees )
+{
+	XrQuaternionf t = *q;
+	float s = sinf( DEG2RAD( degrees ) * 0.5f ), c = cosf( DEG2RAD( degrees ) * 0.5f );
+
+	// q = t * ( s, 0, 0, c )
+	q->w = t.w * c - t.x * s;
+	q->x = t.w * s + t.x * c;
+	q->y = t.y * c + t.z * s;
+	q->z = t.z * c - t.y * s;
+}
+
+/*
 VR_FakeAimPose
 
 vr_debug_hands "1 yaw pitch": the fake hand's aim, the right one turned by
@@ -2471,7 +2490,7 @@ tilts it up, OpenXR style)
 */
 static void VR_FakeAimPose( int hand, float dyaw, float dpitch, XrPosef *out )
 {
-	XrQuaternionf qy, qp, t, q;
+	XrQuaternionf qy, q;
 
 	VR_FakeHandPose( hand, out );
 	if( hand != VR_HAND_RIGHT || ( !dyaw && !dpitch ))
@@ -2479,18 +2498,13 @@ static void VR_FakeAimPose( int hand, float dyaw, float dpitch, XrPosef *out )
 
 	q = out->orientation;
 	qy.x = 0.0f; qy.y = sinf( DEG2RAD( dyaw ) * 0.5f ); qy.z = 0.0f; qy.w = cosf( DEG2RAD( dyaw ) * 0.5f );
-	qp.x = sinf( DEG2RAD( dpitch ) * 0.5f ); qp.y = 0.0f; qp.z = 0.0f; qp.w = cosf( DEG2RAD( dpitch ) * 0.5f );
 
-	// t = qy * q
-	t.w = qy.w * q.w - qy.x * q.x - qy.y * q.y - qy.z * q.z;
-	t.x = qy.w * q.x + qy.x * q.w + qy.y * q.z - qy.z * q.y;
-	t.y = qy.w * q.y - qy.x * q.z + qy.y * q.w + qy.z * q.x;
-	t.z = qy.w * q.z + qy.x * q.y - qy.y * q.x + qy.z * q.w;
-	// aim = t * qp (local pitch)
-	out->orientation.w = t.w * qp.w - t.x * qp.x - t.y * qp.y - t.z * qp.z;
-	out->orientation.x = t.w * qp.x + t.x * qp.w + t.y * qp.z - t.z * qp.y;
-	out->orientation.y = t.w * qp.y - t.x * qp.z + t.y * qp.w + t.z * qp.x;
-	out->orientation.z = t.w * qp.z + t.x * qp.y - t.y * qp.x + t.z * qp.w;
+	// qy * q
+	out->orientation.w = qy.w * q.w - qy.x * q.x - qy.y * q.y - qy.z * q.z;
+	out->orientation.x = qy.w * q.x + qy.x * q.w + qy.y * q.z - qy.z * q.y;
+	out->orientation.y = qy.w * q.y - qy.x * q.z + qy.y * q.w + qy.z * q.x;
+	out->orientation.z = qy.w * q.z + qy.x * q.y - qy.y * q.x + qy.z * q.w;
+	VR_LocalPitch( &out->orientation, dpitch );
 }
 
 /*
@@ -3599,6 +3613,11 @@ static void VR_UpdateHands( const ref_viewpass_t *rvp, const vec3_t head )
 			vr.hand_prev_valid[hand] = false;
 			continue;
 		}
+
+		// the aim pose points along the controller, not the forearm: vr_handpitch tips
+		// the hand forward around the grip point (the menu's laser keeps the raw aim)
+		if( vr_handpitch.value )
+			VR_LocalPitch( &aim.orientation, -vr_handpitch.value );
 
 		VR_EyeView( rvp, &grip, head, vr.hand_tracked[hand], dummy );
 		VR_EyeView( rvp, &aim, head, dummy, vr.hand_angles[hand] );
@@ -5523,6 +5542,7 @@ void VR_Init( void )
 	Cvar_RegisterVariable( &vr_hidearms );
 	Cvar_RegisterVariable( &vr_pinweapon );
 	Cvar_RegisterVariable( &vr_twosided );
+	Cvar_RegisterVariable( &vr_handpitch );
 	VR_WeaponModelsInit( );
 	VR_HandsInit( );
 	VR_ReloadInit( );

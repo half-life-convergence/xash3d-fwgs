@@ -268,6 +268,7 @@ static const vr_menu_option_t vr_opt_twohanded = VR_OPT_ONOFF( "vr_twohanded" );
 static const vr_menu_option_t vr_opt_roomscale = VR_OPT_ONOFF( "vr_roomscale" );
 static const vr_menu_option_t vr_opt_levelfade = VR_OPT_LIST( "vr_levelfade", vr_values_levelfade, vr_names_offon );
 static const vr_menu_option_t vr_opt_autocrouch = VR_OPT_ONOFF( "vr_autocrouch" );
+static const vr_menu_option_t vr_opt_handpitch = VR_OPT_RANGE( "vr_handpitch", -45.0f, 45.0f, 5.0f, 1.0f, "%.0f degrees", NULL );
 
 #define VR_ROW( label, help, opt ) { label, help, VR_MA_OPTION, VR_BTN_NONE, 0, &opt }
 
@@ -328,8 +329,8 @@ static const vr_menu_item_t vr_menu_config_items[] =
 {
 	{ "Controls", "Change turning, movement and crouch settings", VR_MA_PAGE, VR_BTN_CONTROLS, VR_PAGE_CONTROLS },
 	{ "Audio", "Change sound and music volume, and vibration", VR_MA_PAGE, VR_BTN_AUDIO, VR_PAGE_AUDIO },
-	{ "Video", "Change resolution, anti-aliasing and desktop view", VR_MA_PAGE, VR_BTN_VIDEO, VR_PAGE_VIDEO },
-	{ "Game options", "Reloading, recoil, room scale and comfort.", VR_MA_PAGE, VR_BTN_GAMEOPTIONS, VR_PAGE_GAME },
+	{ "Video", "Change resolution, anti-aliasing, desktop view and level fade", VR_MA_PAGE, VR_BTN_VIDEO, VR_PAGE_VIDEO },
+	{ "Game options", "Hand angle, reloading, recoil and room scale.", VR_MA_PAGE, VR_BTN_GAMEOPTIONS, VR_PAGE_GAME },
 	{ "Done", "Go back to the previous menu", VR_MA_BACK, VR_BTN_DONE },
 };
 
@@ -359,11 +360,13 @@ static const vr_menu_item_t vr_menu_video_items[] =
 	VR_ROW( "Resolution", "Eye resolution, of what the headset asks for.", vr_opt_renderscale ),
 	VR_ROW( "Anti-aliasing", "Smooths edges; costs speed.", vr_opt_msaa ),
 	VR_ROW( "Desktop window", "The monitor shows the left eye or a full view.", vr_opt_mirror ),
+	VR_ROW( "Level fade", "Fade to black before a level change.", vr_opt_levelfade ),
 	{ "Done", "", VR_MA_BACK, VR_BTN_DONE },
 };
 
 static const vr_menu_item_t vr_menu_game_items[] =
 {
+	VR_ROW( "Hand angle", "Tip the hands and gun forward, or back if negative.", vr_opt_handpitch ),
 	VR_ROW( "Hand reloading", "Reach over a shoulder for ammo to reload.", vr_opt_manualreload ),
 	VR_ROW( "Eject first", "Magazines only go in once the gun is empty.", vr_opt_ejectfirst ),
 	VR_ROW( "Recoil", "How hard shots kick the gun hand.", vr_opt_recoil ),
@@ -371,7 +374,6 @@ static const vr_menu_item_t vr_menu_game_items[] =
 	VR_ROW( "Room scale", "Walking in your room moves you in the game.", vr_opt_roomscale ),
 	VR_ROW( "Instant crouch", "Crouching is at once, not the original delay.", vr_opt_instantduck ),
 	VR_ROW( "Jump crouches", "Jumping tucks the legs, for ledges and vents.", vr_opt_autocrouch ),
-	VR_ROW( "Level fade", "Fade to black before a level change.", vr_opt_levelfade ),
 	{ "Done", "", VR_MA_BACK, VR_BTN_DONE },
 };
 
