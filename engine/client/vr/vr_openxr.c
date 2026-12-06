@@ -266,6 +266,7 @@ static struct
 	float    hand_pitch[2]; // degrees above level the aim points, for swimming with vr_movedir 1
 	qboolean hand_prev_valid[2]; // hand_origin holds last frame's drawn hand
 	qboolean hand_separated[2]; // held back by a wall, easing back to the tracked hand
+	vec3_t   hand_goal[2]; // last frame's target for the drawn hand (the tracked hand out of the head)
 	qboolean hand_blocked[2]; // touching a wall this frame
 	qboolean hand_at_head[2]; // pushed out of the player's head this frame
 	model_t  *muzzle_model; // the weapon model muzzle_local belongs to
@@ -461,6 +462,7 @@ static CVAR_DEFINE_AUTO( vr_head_fz, "0", 0, "internal: see vr_head_fx" );
 // weapon really is, from the controller rather than the drawn hand.
 static CVAR_DEFINE_AUTO( vr_melee, "1", FCVAR_ARCHIVE, "the crowbar hits what it's swung into; 0 = the trigger swings it as in the original game" );
 static CVAR_DEFINE_AUTO( vr_melee_speed, "2", FCVAR_ARCHIVE, "how fast, in metres a second, the crowbar's head has to move to hit" );
+static CVAR_DEFINE_AUTO( vr_melee_reach, "8", FCVAR_ARCHIVE, "how far, in game units, the crowbar reaches past itself to hit a monster (it still has to see it)" );
 static CVAR_DEFINE_AUTO( vr_melee_x, "0", 0, "internal: the end of the held weapon where the controller holds it (not kept out of walls), relative to the player origin (value only, set by the engine)" );
 static CVAR_DEFINE_AUTO( vr_melee_y, "0", 0, "internal: see vr_melee_x" );
 static CVAR_DEFINE_AUTO( vr_melee_z, "0", 0, "internal: see vr_melee_x" );
@@ -2706,7 +2708,10 @@ vr.hand_origin, the drawn position:
   the surface and shots never start behind a wall. If that pushes the
   gun into the head, walls win.
 - once the target is clear again, the drawn hand eases back to it
-  instead of snapping.
+  instead of snapping: the gap between the drawn and the tracked hand
+  shrinks, while the hand moves with the controller (easing toward the
+  moving controller itself would trail behind it for as long as it moves,
+  then snap when it stops).
 - the move starts at the player's eyes instead (the collision box, which
   is never inside a wall) when there was no hand last frame, or the hands
   are more than VR_HAND_RESET apart: a snap turn, a teleport, a level
@@ -2716,7 +2721,7 @@ Only the position changes; the hand keeps the tracked rotation.
 */
 static void VR_CollideHand( int hand, qboolean weapon )
 {
-	vec3_t target, anchor, end, normal, rest;
+	vec3_t target, goal, anchor, end, normal, rest, gap;
 	pmtrace_t tr;
 	qboolean blocked = false;
 	float d;
@@ -2754,6 +2759,11 @@ static void VR_CollideHand( int hand, qboolean weapon )
 		anchor[2] += cl.viewheight[2];
 		vr.hand_separated[hand] = false;
 	}
+
+	// what's left of the gap the hand was held back by, between last
+	// frame's drawn hand and last frame's target
+	VectorSubtract( vr.hand_origin[hand], vr.hand_goal[hand], gap );
+	VectorCopy( target, vr.hand_goal[hand] );
 
 	VectorCopy( target, end );
 	if( VR_HandTrace( anchor, end, normal ))
@@ -2813,17 +2823,22 @@ static void VR_CollideHand( int hand, qboolean weapon )
 	}
 	else if( vr.hand_separated[hand] )
 	{
-		// clear again: ease back to the target over a few frames; the path
-		// toward it was just traced clear
+		// clear again: shrink the gap while following the controller's own
+		// motion, only in frames where nothing blocks the hand (decaying it
+		// against a wall pulls the hand in one frame and the wall pushes it
+		// out the next: flicker)
 		float k = 1.0f - expf( -(float)host.realframetime * VR_HAND_EASE );
 
-		VectorSubtract( target, vr.hand_origin[hand], rest );
-		VectorMA( vr.hand_origin[hand], k, rest, end );
-
-		if( VectorDistance( end, target ) < 0.25f )
+		if( VectorLength( gap ) * ( 1.0f - k ) < 0.25f )
 		{
-			VectorCopy( target, end );
-			vr.hand_separated[hand] = false;
+			vr.hand_separated[hand] = false; // caught up
+		}
+		else
+		{
+			VectorMA( target, 1.0f - k, gap, goal );
+			VectorCopy( target, anchor );
+			VectorCopy( goal, end );
+			VR_HandTrace( anchor, end, normal ); // never into a wall
 		}
 	}
 
@@ -5449,6 +5464,7 @@ void VR_Init( void )
 	Cvar_RegisterVariable( &vr_head_fz );
 	Cvar_RegisterVariable( &vr_melee );
 	Cvar_RegisterVariable( &vr_melee_speed );
+	Cvar_RegisterVariable( &vr_melee_reach );
 	Cvar_RegisterVariable( &vr_melee_x );
 	Cvar_RegisterVariable( &vr_melee_y );
 	Cvar_RegisterVariable( &vr_melee_z );
