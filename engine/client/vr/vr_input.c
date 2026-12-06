@@ -252,6 +252,10 @@ static struct
 	qboolean     crouch_debug_press; // vr_debug_crouchpress
 	qboolean     reload_debug_press; // vr_debug_reloadpress
 	qboolean     run_debug_press; // vr_debug_runpress
+	double       weapon_debug_until; // vr_debug_weaponpress: the next weapon button is held until then
+	double       nextweapon_down; // when the next weapon button went down
+	qboolean     nextweapon_held; // ... and it was held long enough to holster
+	qboolean     holster_pending; // VR_CreateMove sends VR_IMPULSE_HOLSTER
 	qboolean     jump_ducking; // vr_autocrouch: a jump is under way
 	qboolean     jump_left_ground; // ... and the player has left the ground
 	double       jump_time;
@@ -267,6 +271,12 @@ static void VR_DebugReloadPress_f( void )
 static void VR_DebugRunPress_f( void )
 {
 	vri.run_debug_press = true;
+}
+
+static void VR_DebugWeaponPress_f( void )
+{
+	// tap by default; longer than VR_HOLSTER_HOLD holsters
+	vri.weapon_debug_until = host.realtime + ( Cmd_Argc( ) > 1 ? Q_atof( Cmd_Argv( 1 )) : 0.1 );
 }
 
 static void VR_DebugCrouchPress_f( void )
@@ -357,6 +367,7 @@ void VR_RegisterInput( void )
 	Cvar_RegisterVariable( &vr_autocrouch );
 	Cmd_AddCommand( "vr_debug_crouchpress", VR_DebugCrouchPress_f, "developer: press the crouch button once, to test without controllers" );
 	Cmd_AddCommand( "vr_debug_runpress", VR_DebugRunPress_f, "developer: press the run button once, to test without controllers" );
+	Cmd_AddCommand( "vr_debug_weaponpress", VR_DebugWeaponPress_f, "developer: hold the next weapon button for [seconds] (default 0.1, a tap; 0.5 or more puts the weapon away), to test without controllers" );
 	Cmd_AddCommand( "vr_debug_reloadpress", VR_DebugReloadPress_f, "developer: press the reload button once (the magazine eject), to test without controllers" );
 	Cvar_RegisterVariable( &vr_debug_sticks );
 	Cvar_RegisterVariable( &vr_debug_hands );
@@ -682,6 +693,8 @@ static void VR_ReadActions( void )
 	vri.run_button = false;
 	vri.move.x = vri.move.y = vri.turn.x = vri.turn.y = 0.0f;
 	memset( vri.fingers, 0, sizeof( vri.fingers ));
+	if( host.realtime < vri.weapon_debug_until )
+		vri.nextweapon = true;
 
 	// actions only report while the session has input focus
 	if( VR_SessionFocused( ))
@@ -700,7 +713,7 @@ static void VR_ReadActions( void )
 			}
 
 			vri.menu = VR_Bool( VR_ACT_MENU );
-			vri.nextweapon = VR_Bool( VR_ACT_NEXTWEAPON );
+			vri.nextweapon = VR_Bool( VR_ACT_NEXTWEAPON ) || vri.nextweapon;
 			vri.back = VR_Bool( VR_ACT_BACK );
 			vri.run_button = VR_Bool( VR_ACT_RUN );
 			vri.move = VR_Vector( VR_ACT_MOVE );
@@ -726,6 +739,22 @@ static void VR_ReadActions( void )
 }
 
 #define VR_RUN_STOP 0.25 // seconds the move stick rests before running ends
+#define VR_HOLSTER_HOLD    0.5 // seconds the next weapon button is held to put the weapon away
+#define VR_IMPULSE_HOLSTER 211 // hlsdk weapons.h: put the weapon away, or draw the last one
+#define VR_WEAPON_SUIT_BIT 31  // Half-Life's suit bit in the weapons bits, not a weapon
+
+// the game's latest weapon data says a weapon is out
+static qboolean VR_HoldsWeapon( void )
+{
+	return cl.frames[cl.parsecountmod].clientdata.m_iId > 0;
+}
+
+// ... and that the player has any weapon at all
+static qboolean VR_HasWeapons( void )
+{
+	return ( cl.local.weapons & ~BIT( VR_WEAPON_SUIT_BIT )) != 0;
+}
+
 
 static float VR_Deadzone( float v )
 {
@@ -767,6 +796,7 @@ void VR_PreCreateMove( float frametime )
 	{
 		vri.back_hold = true;
 		vri.nextweapon_was_down = vri.nextweapon;
+		vri.nextweapon_held = true; // its release mustn't switch either
 	}
 	vri.back_was_down = vri.back;
 
@@ -776,6 +806,7 @@ void VR_PreCreateMove( float frametime )
 	if( VR_MenuOpen( ))
 	{
 		vri.nextweapon_was_down = vri.nextweapon;
+		vri.nextweapon_held = true;
 		vri.crouch_flick = 0;
 		return;
 	}
@@ -795,9 +826,35 @@ void VR_PreCreateMove( float frametime )
 	}
 	vri.run_was_down = vri.run_button;
 
-	// next weapon on press (the HUD's weapon menu, fire picks)
-	if( vri.nextweapon && !vri.nextweapon_was_down && cls.key_dest == key_game )
-		Cbuf_AddText( "invnext\n" );
+	// the next weapon button: a tap switches at once (hlsdk's vr_nextweapon;
+	// Half-Life's weapon menu isn't drawn in the headset), or with empty
+	// hands draws the last weapon again; held for VR_HOLSTER_HOLD it puts
+	// the weapon away. Both of the latter are the game's VR_IMPULSE_HOLSTER.
+	if( vri.nextweapon && !vri.nextweapon_was_down )
+	{
+		vri.nextweapon_down = host.realtime;
+		vri.nextweapon_held = false;
+	}
+	else if( vri.nextweapon && !vri.nextweapon_held && host.realtime - vri.nextweapon_down >= VR_HOLSTER_HOLD )
+	{
+		vri.nextweapon_held = true;
+		if( cls.key_dest == key_game && VR_HoldsWeapon( ))
+		{
+			vri.holster_pending = true;
+			VR_Haptic( VR_HAND_RIGHT, 0.04f, 0.4f );
+			Con_Reportf( "VR: putting the weapon away\n" );
+		}
+	}
+	else if( !vri.nextweapon && vri.nextweapon_was_down && !vri.nextweapon_held && cls.key_dest == key_game )
+	{
+		if( VR_HoldsWeapon( ))
+			Cbuf_AddText( "vr_nextweapon\n" );
+		else if( VR_HasWeapons( ))
+		{
+			vri.holster_pending = true;
+			Con_Reportf( "VR: drawing the last weapon\n" );
+		}
+	}
 	vri.nextweapon_was_down = vri.nextweapon;
 
 	// the flashlight is on the head and switches like a headlamp: the left
@@ -1073,6 +1130,13 @@ void VR_CreateMove( usercmd_t *cmd )
 	{
 		cmd->impulse = 100;
 		vri.flashlight_pending = false;
+	}
+
+	// putting the weapon away or drawing it again, the same way
+	if( vri.holster_pending && !cmd->impulse )
+	{
+		cmd->impulse = VR_IMPULSE_HOLSTER;
+		vri.holster_pending = false;
 	}
 
 	mx = VR_Deadzone( vri.move.x );
