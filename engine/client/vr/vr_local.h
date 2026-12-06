@@ -160,6 +160,7 @@ qboolean VR_ManualReload( void );  // vr_manualreload: no reload button, no auto
 void VR_ReloadCommand( usercmd_t *cmd ); // from VR_CreateMove: presses reload when the ammo went in, sends the eject
 void VR_ReloadEject( void );       // the reload button went down with vr_manualreload: drop the magazine
 void VR_AddHeldAmmo( const vec3_t origin, const vec3_t angles ); // after VR_AddHands
+void VR_DrawHandMarkers( const qboolean valid[2], const vec3_t origin[2], const vec3_t angles[2] ); // placeholder hands, from VR_DrawTransparent
 void VR_ReloadInfo( void );        // for vr_info
 
 // vr_climb.c: ladders climbed hand over hand

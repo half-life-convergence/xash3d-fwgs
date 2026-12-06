@@ -21,6 +21,8 @@ GNU General Public License for more details.
 #include "vr_local.h"
 #include "studio.h"
 #include "entity_types.h"
+#include "ref_common.h" // ref.dllFuncs, for the placeholder hands
+#include "const.h" // kRenderTransTexture
 
 // The hands are our own model, models/vr/hands.mdl, drawn as two entities the
 // engine owns, wherever the tracked hands are (kept out of walls). The weapon is a separate model the right hand holds. Contract with
@@ -41,6 +43,7 @@ GNU General Public License for more details.
 // The model is loaded with the map (VR_LoadHandModel), never while drawing.
 static CVAR_DEFINE_AUTO( vr_hands, "1", FCVAR_ARCHIVE, "draw the player's hands (models/vr/hands.mdl)" );
 static CVAR_DEFINE_AUTO( vr_debug_handsuit, "-1", 0, "developer: hands without (0) or with (1) the HEV suit; -1 = the player's real suit" );
+static CVAR_DEFINE_AUTO( vr_handmarkers, "1", FCVAR_ARCHIVE, "placeholder hands: 0 off, 1 while there's no models/vr/hands.mdl, 2 always" );
 
 #define VR_WEAPON_SUIT 31 // Half-Life's suit bit in the weapons bits
 #define VR_GRIP_CACHE  32
@@ -70,6 +73,7 @@ void VR_HandsInit( void )
 {
 	Cvar_RegisterVariable( &vr_hands );
 	Cvar_RegisterVariable( &vr_debug_handsuit );
+	Cvar_RegisterVariable( &vr_handmarkers );
 }
 
 static int VR_FindSequence( const studiohdr_t *hdr, const char *name )
@@ -259,6 +263,105 @@ void VR_AddHands( const qboolean valid[2], const vec3_t origin[2], const vec3_t 
 		CL_AddVisibleEntity( ent, ET_NORMAL );
 		vrh.shown_seq[hand] = seq;
 	}
+}
+
+/*
+VR_MarkerBox
+
+One box of a placeholder hand: lo/hi are forward, right, up from the grip in
+the hand's axes. Each face gets its own shade, so the shape reads without
+lighting.
+*/
+static void VR_MarkerBox( const vec3_t org, const vec3_t f, const vec3_t r, const vec3_t u,
+	const vec3_t lo, const vec3_t hi, const byte rgb[3], int alpha )
+{
+	// corner i: bit 0 forward, bit 1 right, bit 2 up
+	static const byte faces[6][4] = {
+		{ 4, 5, 7, 6 }, // up
+		{ 0, 2, 3, 1 }, // down
+		{ 1, 3, 7, 5 }, // forward
+		{ 0, 4, 6, 2 }, // back
+		{ 2, 6, 7, 3 }, // right
+		{ 0, 1, 5, 4 }, // left
+	};
+	static const float shade[6] = { 1.0f, 0.45f, 0.85f, 0.55f, 0.7f, 0.7f };
+	vec3_t corner[8];
+
+	for( int i = 0; i < 8; i++ )
+	{
+		const float a = ( i & 1 ) ? hi[0] : lo[0];
+		const float b = ( i & 2 ) ? hi[1] : lo[1];
+		const float c = ( i & 4 ) ? hi[2] : lo[2];
+
+		for( int k = 0; k < 3; k++ )
+			corner[i][k] = org[k] + f[k] * a + r[k] * b + u[k] * c;
+	}
+
+	ref.dllFuncs.Begin( TRI_QUADS );
+	for( int i = 0; i < 6; i++ )
+	{
+		ref.dllFuncs.Color4ub( (byte)( rgb[0] * shade[i] ), (byte)( rgb[1] * shade[i] ), (byte)( rgb[2] * shade[i] ), alpha );
+		for( int k = 0; k < 4; k++ )
+			ref.dllFuncs.Vertex3fv( corner[faces[i][k]] );
+	}
+	ref.dllFuncs.End( );
+}
+
+/*
+VR_DrawHandMarkers
+
+Placeholder hands until models/vr/hands.mdl exists (vr_handmarkers): a fist
+sized box at each drawn hand (kept out of walls, so this is where the game
+thinks the hand is) and an index finger along the aim that curls with the
+trigger. Gripping brightens the hand. Called from VR_DrawTransparent in the
+eye passes, so it's TriAPI only: no allocation, nothing loaded.
+*/
+void VR_DrawHandMarkers( const qboolean valid[2], const vec3_t origin[2], const vec3_t angles[2] )
+{
+	int white;
+
+	if( vr_handmarkers.value <= 0.0f || ( vrh.model && vr_hands.value && vr_handmarkers.value < 2.0f ))
+		return;
+	if( cls.state != ca_active || cl.local.health <= 0 || ( !valid[0] && !valid[1] ))
+		return;
+
+	white = ref.dllFuncs.GL_FindTexture( REF_WHITE_TEXTURE );
+	if( !white )
+		return;
+
+	ref.dllFuncs.GL_Bind( XASH_TEXTURE0, white );
+	ref.dllFuncs.TriRenderMode( kRenderTransTexture );
+	ref.dllFuncs.CullFace( TRI_NONE );
+
+	for( int hand = 0; hand < 2; hand++ )
+	{
+		// game units (about 2.5 cm each): a fist around the grip, then the finger
+		static const vec3_t fist_lo = { -1.2f, -0.9f, -1.8f }, fist_hi = { 1.3f, 0.9f, 1.3f };
+		vec3_t f, r, u, lo, hi;
+		float trigger, squeeze;
+		byte rgb[3];
+
+		if( !valid[hand] )
+			continue;
+
+		VR_HandFingers( hand, &trigger, &squeeze );
+		AngleVectors( angles[hand], f, r, u );
+
+		// HUD orange; the left hand a little yellower, so the two can be told apart
+		rgb[0] = 255;
+		rgb[1] = hand == VR_HAND_LEFT ? 200 : 160;
+		rgb[2] = (byte)( 40 * squeeze );
+		VR_MarkerBox( origin[hand], f, r, u, fist_lo, fist_hi, rgb, (int)( 150 + 80 * squeeze ));
+
+		// the index finger: straight along the aim, curled up by the trigger
+		VectorSet( lo, fist_hi[0], -0.25f, 0.55f );
+		VectorSet( hi, fist_hi[0] + 2.8f * ( 1.0f - 0.8f * trigger ), 0.25f, 1.05f );
+		rgb[2] = (byte)( 120 * trigger );
+		VR_MarkerBox( origin[hand], f, r, u, lo, hi, rgb, 220 );
+	}
+
+	ref.dllFuncs.CullFace( TRI_FRONT );
+	ref.dllFuncs.TriRenderMode( kRenderNormal );
 }
 
 void VR_HandsInfo( void )

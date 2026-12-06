@@ -2240,7 +2240,7 @@ static void VR_UpdateBeam( const ref_viewpass_t *rvp, const vec3_t head )
 /*
 VR_DrawTransparent
 
-The laser beams, one per hand: thin additive strips in the HUD's orange
+The placeholder hands (VR_DrawHandMarkers), then the laser beams, one per hand: thin additive strips in the HUD's orange
 from the controller toward the panel, turned to face the camera drawn (an
 eye, or the vr_mirror 1 desktop pass, VR_DesktopPassBegin).
 They're depth tested, so walls hide them, and the panel (a quad layer
@@ -2253,7 +2253,12 @@ void VR_DrawTransparent( void )
 	vec3_t dir, to_eye, side, a, b, c, d, camera;
 	int white, hand;
 
-	if(( !vr.in_eye_pass && !vr.in_desktop_pass ) || ( !vr.beam_valid[0] && !vr.beam_valid[1] ))
+	if( !vr.in_eye_pass && !vr.in_desktop_pass )
+		return;
+
+	VR_DrawHandMarkers( vr.hand_valid, (const vec3_t *)vr.hand_origin, (const vec3_t *)vr.hand_angles );
+
+	if( !vr.beam_valid[0] && !vr.beam_valid[1] )
 		return;
 
 	// each strip turns to the camera drawn: the eye, or the desktop pass's
