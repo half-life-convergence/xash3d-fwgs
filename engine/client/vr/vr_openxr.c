@@ -302,6 +302,8 @@ static struct
 	uint32_t panel_num_images;
 	qboolean panel_valid; // drawn for the current loading
 	XrPosef  panel_pose;
+	qboolean space_change_pending; // the runtime is moving a reference space (a recenter), see VR_SpaceChanged
+	XrTime   space_change_time; // when it takes effect
 	int      transition; // VR_TRANSITION_*
 	double   transition_time; // when the current phase began
 	double   transition_last; // last update, for the fade speed
@@ -1149,6 +1151,24 @@ static void VR_CheckEyeTargets( void )
 	}
 }
 
+static void VR_PlacePanel( void );
+
+/*
+VR_SpaceChanged
+
+A recenter in SteamVR moves the play space under the head
+(XR_TYPE_EVENT_DATA_REFERENCE_SPACE_CHANGE_PENDING). The quads stay at
+their old play space coordinates, so they'd end up off to a side: the open
+menu and the loading panel are placed in front of the head again, and the
+notice snaps to where the head looks instead of swinging over.
+*/
+static void VR_SpaceChanged( void )
+{
+	VR_MenuRecenter( );
+	VR_PlacePanel( ); // shown only while loading; the next load places it anyway
+	vr.notice_time = 0.0; // the next VR_PlaceNotice snaps
+}
+
 static void VR_LocateViews( void )
 {
 	XrViewLocateInfo info = { XR_TYPE_VIEW_LOCATE_INFO };
@@ -1166,6 +1186,13 @@ static void VR_LocateViews( void )
 		&& count == 2
 		&& FBitSet( state.viewStateFlags, XR_VIEW_STATE_POSITION_VALID_BIT )
 		&& FBitSet( state.viewStateFlags, XR_VIEW_STATE_ORIENTATION_VALID_BIT );
+
+	// the first views located in the moved space place the panels again
+	if( vr.views_valid && vr.space_change_pending && vr.display_time >= vr.space_change_time )
+	{
+		vr.space_change_pending = false;
+		VR_SpaceChanged( );
+	}
 
 	if( vr.views_valid && !vr.logged_fov )
 	{
@@ -4318,6 +4345,15 @@ void VR_PollEvents( void )
 		case XR_TYPE_EVENT_DATA_INTERACTION_PROFILE_CHANGED:
 			VR_InputProfileChanged( );
 			break;
+		case XR_TYPE_EVENT_DATA_REFERENCE_SPACE_CHANGE_PENDING:
+		{
+			const XrEventDataReferenceSpaceChangePending *ch = (const XrEventDataReferenceSpaceChangePending *)&ev;
+			// any space: re-placing panels in front of the head is right either way
+			Con_Reportf( "VR: reference space %d is changing (recenter)\n", (int)ch->referenceSpaceType );
+			vr.space_change_pending = true;
+			vr.space_change_time = ch->changeTime;
+			break;
+		}
 		case XR_TYPE_EVENT_DATA_EVENTS_LOST:
 			Con_Printf( S_WARN "VR: lost %u OpenXR events\n", ((const XrEventDataEventsLost *)&ev )->lostEventCount );
 			break;

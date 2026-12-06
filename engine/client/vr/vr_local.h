@@ -67,6 +67,7 @@ void VR_LoadMenuAssets( void );  // with the map, from VR_LoadModels
 void VR_MenuButton( void );      // a controller's menu button went down
 void VR_MenuUpdate( void );      // once a frame after the controllers are read, from VR_PreCreateMove
 qboolean VR_MenuOpen( void );
+void VR_MenuRecenter( void );    // the play space moved (a runtime recenter): places the open menu in front again
 qboolean VR_MainMenuOpen( void ); // the open menu is the main menu, over its background map
 qboolean VR_MainMenuSettling( void ); // the menu scene just spawned and its NPCs aren't in place yet: keep the loading panel up
 void VR_MainMenuStart( void );   // loads the main menu's scene at Half-Life's menu, from VR_PollEvents while the session runs

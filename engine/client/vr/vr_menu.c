@@ -623,10 +623,14 @@ void VR_LoadMenuAssets( void )
 	S_RegisterSound( VR_SND_DENY );
 }
 
-// local sounds on the static channel play while the game is paused
+// While the VR menu pauses the game CL_IsInGame is false, and the mixer
+// (S_MixNormalChannelsToRoombuffer) then plays only static sounds, the ones
+// from entity 0. S_StartLocalSound plays from the view entity, so its
+// sounds would sit unplayed and all start at once when the menu closed.
+// Entity 0 with no attenuation is full volume in both ears.
 static void VR_MenuSound( const char *name )
 {
-	S_StartLocalSound( name, VOL_NORM, true );
+	S_StartSound( NULL, 0, CHAN_STATIC, S_RegisterSound( name ), VOL_NORM, ATTN_NONE, PITCH_NORM, SND_LOCALSOUND|SND_STOP_LOOPING );
 }
 
 /*
@@ -969,6 +973,23 @@ static void VR_MenuSetOpen( qboolean open, qboolean sound )
 	if( sound )
 		VR_MenuSound( open ? VR_SND_OPEN : VR_SND_CLOSE );
 	Con_Reportf( "VR: %s menu %s at %.2f s\n", vrm.main ? "main" : "pause", open ? "open" : "closed", host.realtime );
+}
+
+/*
+VR_MenuRecenter
+
+The play space moved under the head (a recenter in SteamVR): the open
+menu is placed again the way it was when it opened, so it comes back in
+front of the player instead of staying where it was in the old space.
+*/
+void VR_MenuRecenter( void )
+{
+	if( !vrm.open )
+		return;
+
+	VR_PoseMenu( VR_MENU_DISTANCE, VR_MENU_DROP, !vrm.main, &vrm.pose );
+	vrm.ptr[0].beam_valid = vrm.ptr[1].beam_valid = false;
+	Con_Reportf( "VR: %s menu placed again after a recenter\n", vrm.main ? "main" : "pause" );
 }
 
 static void VR_MainMenuSetOpen( qboolean open, qboolean sound )
