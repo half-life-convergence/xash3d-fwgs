@@ -67,6 +67,9 @@ static const vr_grip_default_t vr_grip_table[] =
 	// the MP5's bones are Bone01..: the middle of the hand with fingers
 	// (Bone05 and below) at the idle pose, worked out from the decompiled model
 	{ "v_9mmAR", { 12.3f, 2.2f, -5.7f }, { 0.0f, 0.0f, 0.0f } },
+	// its own hand's grip point, tipped 30 degrees further forward than the guns:
+	// the crowbar felt right at vr_handpitch 45 where the guns did at 15
+	{ "v_crowbar", { 10.9f, 8.3f, -12.8f }, { 30.0f, 0.0f, 0.0f } },
 };
 
 enum
