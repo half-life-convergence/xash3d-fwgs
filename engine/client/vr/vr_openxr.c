@@ -268,6 +268,8 @@ static struct
 	qboolean hand_at_head[2]; // pushed out of the player's head this frame
 	model_t  *muzzle_model; // the weapon model muzzle_local belongs to
 	vec3_t   muzzle_local; // the end of the weapon relative to the hand: forward, right, up
+	vec3_t   melee_prev; // last frame's melee point in the body's axes (forward, left, up), for its speed
+	qboolean melee_prev_valid;
 	qboolean muzzle_measured; // muzzle_local comes from the model's shape
 	vec3_t   hand_origin[2];
 	vec3_t   hand_angles[2];
@@ -411,8 +413,16 @@ static CVAR_DEFINE_AUTO( vr_touch_lz, "0", 0, "internal: see vr_touch_lx" );
 static CVAR_DEFINE_AUTO( vr_touch_rx, "0", 0, "internal: the right hand's touch point (the fingertip, or the gun's muzzle) relative to the player origin (value only, set by the engine)" );
 static CVAR_DEFINE_AUTO( vr_touch_ry, "0", 0, "internal: see vr_touch_rx" );
 static CVAR_DEFINE_AUTO( vr_touch_rz, "0", 0, "internal: see vr_touch_rx" );
-static CVAR_DEFINE_AUTO( vr_touch_flags, "0", 0, "internal: 1/2 = the left/right touch point is valid, 4/8 = the left/right hand is free and grips, 16/32 = the left/right hand is free (value only, set by the engine)" );
-static CVAR_DEFINE_AUTO( vr_touch_haptic, "0", 0, "internal: the game adds 1/2 for a buzz in the left/right hand when a touch pressed something, 4/8 for a soft pulse (a charger charging); taken and zeroed every frame (value only)" );
+static CVAR_DEFINE_AUTO( vr_touch_flags, "0", 0, "internal: 1/2 = the left/right touch point is valid, 4/8 = the left/right hand is free and grips, 16/32 = the left/right hand is free, 64 = the vr_melee_* point is valid (value only, set by the engine)" );
+static CVAR_DEFINE_AUTO( vr_touch_haptic, "0", 0, "internal: the game adds 1/2 for a buzz in the left/right hand when a touch pressed something, 4/8 for a soft pulse (a charger charging), 16/32 for a hard knock (a melee hit); taken and zeroed every frame (value only)" );
+// Physical melee (hlsdk's CCrowbar::VR_Melee): where the end of the held
+// weapon really is, from the controller rather than the drawn hand.
+static CVAR_DEFINE_AUTO( vr_melee, "1", FCVAR_ARCHIVE, "the crowbar hits what it's swung into; 0 = the trigger swings it as in the original game" );
+static CVAR_DEFINE_AUTO( vr_melee_speed, "2", FCVAR_ARCHIVE, "how fast, in metres a second, the crowbar's head has to move to hit" );
+static CVAR_DEFINE_AUTO( vr_melee_x, "0", 0, "internal: the end of the held weapon where the controller holds it (not kept out of walls), relative to the player origin (value only, set by the engine)" );
+static CVAR_DEFINE_AUTO( vr_melee_y, "0", 0, "internal: see vr_melee_x" );
+static CVAR_DEFINE_AUTO( vr_melee_z, "0", 0, "internal: see vr_melee_x" );
+static CVAR_DEFINE_AUTO( vr_melee_v, "0", 0, "internal: how fast the melee point moves in the play space, metres a second (turning and moving the player don't count; value only, set by the engine)" );
 static CVAR_DEFINE_AUTO( vr_recoil_pending, "0", 0, "internal: degrees of punch the client's weapon events added since the last frame; only the value is used, the string isn't kept up to date" );
 static CVAR_DEFINE_AUTO( vr_twohanded, "1", FCVAR_ARCHIVE, "while the off hand holds a weapon's grab point, the weapon aims along the line between the hands" );
 static CVAR_DEFINE_AUTO( vr_debug_handlift, "0 0", 0, "developer: with vr_debug_hands, raise the fake hands by \"left right\" metres (and push both forward by a third value), to test climbing without controllers" );
@@ -3174,11 +3184,14 @@ the drawn hands, so walls stop them. A hand is free when it holds
 nothing (no gun, ammo, grab point or ladder); a free hand charges at a
 health or HEV charger it rests on, and a free hand gripping can take
 hold of a wheel. Also plays the buzz the game asked for when a touch
-pressed something, and the soft pulse of each charger tick. Values only: nothing is allocated.
+pressed something, the soft pulse of each charger tick and the knock of
+a melee hit. Also the end of the held weapon where the controller is,
+for physical melee (hlsdk's CCrowbar::VR_Melee), in vr_melee_*. Values
+only: nothing is allocated.
 */
 #define VR_FINGER_REACH 3.5f // game units (~9 cm) from the grip to the index fingertip, pointing
 
-static void VR_PublishTouch( qboolean gun )
+static void VR_PublishTouch( qboolean gun, float body_yaw )
 {
 	static convar_t *const points[2][3] = { { &vr_touch_lx, &vr_touch_ly, &vr_touch_lz }, { &vr_touch_rx, &vr_touch_ry, &vr_touch_rz } };
 	int flags = 0, haptic = (int)vr_touch_haptic.value;
@@ -3190,7 +3203,9 @@ static void VR_PublishTouch( qboolean gun )
 		float trigger, squeeze;
 		qboolean free;
 
-		if( haptic & ( 1 << hand ))
+		if( haptic & ( 16 << hand ))
+			VR_Haptic( hand, 0.07f, 1.0f );
+		else if( haptic & ( 1 << hand ))
 			VR_Haptic( hand, 0.03f, 0.7f );
 		else if( haptic & ( 4 << hand ))
 			VR_Haptic( hand, 0.04f, 0.25f );
@@ -3223,6 +3238,36 @@ static void VR_PublishTouch( qboolean gun )
 			flags |= 16 << hand;
 		if( free && squeeze >= 0.6f )
 			flags |= 4 << hand;
+	}
+
+	// the end of the held weapon for melee: from the controller, so it goes
+	// into what it's swung at (the drawn weapon stops at walls), and how fast
+	// it moves in the body's axes, so a snap turn or the player moving isn't a swing
+	vr_melee_v.value = 0.0f;
+	if( gun && vr_melee.value && cls.state == ca_active && !VR_ClimbHolding( VR_HAND_RIGHT ))
+	{
+		vec3_t ofs, local;
+		float s = sinf( DEG2RAD( body_yaw )), c = cosf( DEG2RAD( body_yaw ));
+
+		VR_MuzzleOffset( vr.hand_angles[VR_HAND_RIGHT], ofs );
+		VectorAdd( vr.hand_tracked[VR_HAND_RIGHT], ofs, ofs );
+		VectorSubtract( ofs, cl.simorg, ofs );
+		vr_melee_x.value = ofs[0];
+		vr_melee_y.value = ofs[1];
+		vr_melee_z.value = ofs[2];
+		flags |= 64;
+
+		local[0] = ofs[0] * c + ofs[1] * s;
+		local[1] = ofs[1] * c - ofs[0] * s;
+		local[2] = ofs[2];
+		if( vr.melee_prev_valid && vr.frame_step_valid && vr.frame_step > 0.0 )
+			vr_melee_v.value = VectorDistance( local, vr.melee_prev ) / ( vr.frame_step * Q_max( 1.0f, vr_worldscale.value ));
+		VectorCopy( local, vr.melee_prev );
+		vr.melee_prev_valid = true;
+	}
+	else
+	{
+		vr.melee_prev_valid = false;
 	}
 	vr_touch_flags.value = (float)flags;
 }
@@ -3361,7 +3406,7 @@ static void VR_UpdateHands( const ref_viewpass_t *rvp, const vec3_t head )
 	if( !vr_handweapon.value || !vr.hand_valid[VR_HAND_RIGHT] || !Cvar_VariableValue( "r_drawviewmodel" ))
 		held = NULL;
 	VR_AddHands( vr.hand_valid, (const vec3_t *)vr.hand_origin, (const vec3_t *)vr.hand_angles, held, vr.hand_pose );
-	VR_PublishTouch( clgame.viewent.model && vr_handweapon.value && vr.hand_valid[VR_HAND_RIGHT] );
+	VR_PublishTouch( clgame.viewent.model && vr_handweapon.value && vr.hand_valid[VR_HAND_RIGHT], rvp->viewangles[YAW] );
 	if( vr.hand_valid[VR_HAND_LEFT] )
 		VR_AddHeldAmmo( vr.hand_origin[VR_HAND_LEFT], vr.hand_angles[VR_HAND_LEFT] );
 }
@@ -4978,6 +5023,9 @@ static void VR_Info_f( void )
 			FBitSet( (int)vr_touch_flags.value, 1 ) ? "" : "(none)", vr_touch_lx.value, vr_touch_ly.value, vr_touch_lz.value,
 			FBitSet( (int)vr_touch_flags.value, 2 ) ? "" : "(none)", vr_touch_rx.value, vr_touch_ry.value, vr_touch_rz.value,
 			FBitSet( (int)vr_touch_flags.value, 4 ) ? ", left grips free" : "", FBitSet( (int)vr_touch_flags.value, 8 ) ? ", right grips free" : "" );
+		if( FBitSet( (int)vr_touch_flags.value, 64 ))
+			Con_Printf( "VR: melee point (the weapon's end at the controller) %.1f %.1f %.1f from the player, moving %.2f m/s\n",
+				vr_melee_x.value, vr_melee_y.value, vr_melee_z.value, vr_melee_v.value );
 		if( vr.grab_model )
 		{
 			const vr_weapon_shape_t *shape = VR_WeaponShape( vr.grab_model );
@@ -5100,6 +5148,12 @@ void VR_Init( void )
 	Cvar_RegisterVariable( &vr_touch_rz );
 	Cvar_RegisterVariable( &vr_touch_flags );
 	Cvar_RegisterVariable( &vr_touch_haptic );
+	Cvar_RegisterVariable( &vr_melee );
+	Cvar_RegisterVariable( &vr_melee_speed );
+	Cvar_RegisterVariable( &vr_melee_x );
+	Cvar_RegisterVariable( &vr_melee_y );
+	Cvar_RegisterVariable( &vr_melee_z );
+	Cvar_RegisterVariable( &vr_melee_v );
 	Cvar_RegisterVariable( &vr_hidearms );
 	Cvar_RegisterVariable( &vr_pinweapon );
 	Cvar_RegisterVariable( &vr_twosided );
