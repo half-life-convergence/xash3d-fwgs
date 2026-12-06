@@ -396,6 +396,7 @@ static CVAR_DEFINE_AUTO( vr_grab_needgrip, "1", FCVAR_ARCHIVE, "the off hand tak
 static CVAR_DEFINE_AUTO( vr_recoil, "1", FCVAR_ARCHIVE, "how hard shots kick the gun hand: 1 = Half-Life's punch per weapon, 0 = no kick" );
 static CVAR_DEFINE_AUTO( vr_recoil_pending, "0", 0, "internal: degrees of punch the client's weapon events added since the last frame; only the value is used, the string isn't kept up to date" );
 static CVAR_DEFINE_AUTO( vr_twohanded, "1", FCVAR_ARCHIVE, "while the off hand holds a weapon's grab point, the weapon aims along the line between the hands" );
+static CVAR_DEFINE_AUTO( vr_debug_handlift, "0 0", 0, "developer: with vr_debug_hands, raise the fake hands by \"left right\" metres, to test climbing without controllers" );
 static CVAR_DEFINE_AUTO( vr_debug_offhand, "", 0, "developer: with vr_debug_hands, put the left hand at \"forward right up\" game units from the right hand, in the gun's axes" );
 static CVAR_DEFINE_AUTO( vr_weapon_length, "12", FCVAR_ARCHIVE, "for weapon models without a muzzle point that aren't in the built-in table: how far they reach past the hand along the aim, game units" );
 static CVAR_DEFINE_AUTO( vr_loadfade, "0.5", FCVAR_ARCHIVE, "seconds the view takes to fade in after loading, 0 = no fade" );
@@ -1278,7 +1279,8 @@ static void VR_UpdateStairs( void )
 	diff = raw - vr.feet_z;
 
 	if( !vr_stairsmooth.value || cls.state != ca_active || !vr.feet_valid
-		|| cl.local.onground == -1 || cl.local.waterlevel >= 2 || fabsf( diff ) > VR_STEP_SNAP )
+		|| cl.local.onground == -1 || cl.local.waterlevel >= 2 || fabsf( diff ) > VR_STEP_SNAP
+		|| VR_Climbing( )) // climbing moves the player exactly as far as the hand pulled
 	{
 		vr.feet_z = raw;
 		vr.feet_valid = cls.state == ca_active;
@@ -1951,6 +1953,11 @@ void VR_RoomRequest( usercmd_t *cmd )
 	if( !vr.running || !vr_roomscale.value || cls.state != ca_active || cl_nopred.value || cl.intermission )
 		return;
 
+	// climbing a ladder: the slot carries the climb (vr_climb.c), and the
+	// head's walking waits in the gap until the player is off the ladder
+	if( FBitSet( VR_CMD_FLAGS( cmd ), VR_CMDF_CLIMB ))
+		return;
+
 	VectorCopy( vr.room_gap, step );
 	step[2] = 0.0f;
 	len = VectorLength( step );
@@ -1978,11 +1985,15 @@ void VR_RoomRequest( usercmd_t *cmd )
 VR_RoomApplied
 
 Called after a movement command was predicted for the first time, with
-pm_shared's answer: how far the box really moved toward the head.
+pm_shared's copy of it: VR_CMD_ROOMMOVE holds how far the box really moved
+toward the head. A climbing command's move (VR_CMDF_CLIMB) moved the head
+along with the box, so it leaves the gap alone.
 */
-void VR_RoomApplied( const float *moved )
+void VR_RoomApplied( const usercmd_t *cmd )
 {
-	if( !vr.running )
+	const float *moved = VR_CMD_ROOMMOVE( cmd );
+
+	if( !vr.running || FBitSet( VR_CMD_FLAGS( cmd ), VR_CMDF_CLIMB ))
 		return;
 
 	vr.room_gap[0] -= moved[0];
@@ -2184,6 +2195,12 @@ static void VR_FakeHandPose( int hand, XrPosef *out )
 	// right = forward x up = ( -f.z, 0, f.x )
 	out->position.x = head.x + side * -f.z + 0.45f * f.x;
 	out->position.y = head.y - 0.2f;
+	{
+		float lift[2] = { 0.0f, 0.0f };
+
+		if( sscanf( vr_debug_handlift.string, "%f %f", &lift[0], &lift[1] ) >= 1 )
+			out->position.y += lift[hand == VR_HAND_RIGHT ? 1 : 0];
+	}
 	out->position.z = head.z + side * f.x + 0.45f * f.z;
 
 	// yaw only, around +Y, so that -Z turns into f
@@ -2859,6 +2876,14 @@ static void VR_OffhandWeapon( void )
 	vr.twohanded = false;
 	vr.offhand_on_gun = false;
 
+	// a hand on a ladder leaves the gun alone
+	if( VR_ClimbHolding( off ))
+	{
+		vr.grab_point = -1;
+		vr.offhand_prev_valid = false;
+		return;
+	}
+
 	// a hand holding ammo goes to the magazine well, through the gun if need be
 	if( VR_ReloadHolding( ))
 	{
@@ -3004,6 +3029,13 @@ static void VR_UpdateHands( const ref_viewpass_t *rvp, const vec3_t head )
 			clgame.viewent.model = vrmodel;
 	}
 
+	// the right hand holds on to a ladder instead of the gun (it can't shoot then)
+	if( VR_ClimbHolding( VR_HAND_RIGHT ))
+	{
+		clgame.viewent.model = NULL;
+		held = NULL;
+	}
+
 	VR_MeasureMuzzle( ); // once per weapon model
 	VR_UpdateRecoil( ); // once per frame
 
@@ -3051,12 +3083,23 @@ static void VR_UpdateHands( const ref_viewpass_t *rvp, const vec3_t head )
 		VR_CollideHand( hand, hand == VR_HAND_RIGHT && vr_handweapon.value && clgame.viewent.model );
 	}
 
+	// take hold of ladders and let go of them (the left hand's grip may already be the gun's or the ammo's)
+	VR_UpdateClimb( vr.hand_valid, (const vec3_t *)vr.hand_tracked, (const vec3_t *)vr.hand_origin, vr.head_origin, vr.head_angles[YAW],
+		VR_ReloadHolding( ) || vr.grab_point >= 0 || vr.grab_near >= 0 );
+
 	// ammo from over the shoulder into the gun (head center already placed)
 	VR_UpdateReload( held, clgame.viewent.model, held && vr.hand_valid[VR_HAND_RIGHT] && Cvar_VariableValue( "r_drawviewmodel" ),
 		vr.hand_origin[VR_HAND_RIGHT], vr.hand_angles[VR_HAND_RIGHT],
-		vr.hand_valid[VR_HAND_LEFT], vr.hand_tracked[VR_HAND_LEFT], vr.head_origin, vr.head_angles[YAW] );
+		vr.hand_valid[VR_HAND_LEFT] && !VR_ClimbHolding( VR_HAND_LEFT ), vr.hand_tracked[VR_HAND_LEFT], vr.head_origin, vr.head_angles[YAW] );
 
 	VR_OffhandWeapon( );
+
+	// a hand on a ladder is a fist
+	for( hand = 0; hand < 2; hand++ )
+	{
+		if( VR_ClimbHolding( hand ))
+			vr.hand_pose[hand] = VR_POSE_FIST;
+	}
 
 	if( vr_handweapon.value && vr.hand_valid[VR_HAND_RIGHT] )
 	{
@@ -4199,6 +4242,27 @@ qboolean VR_HandAimPose( int hand, XrPosef *out )
 	return VR_GetHandPose( hand, VR_POSE_AIM, vr.display_time, vr.space, out );
 }
 
+qboolean VR_HandPlayPosition( int hand, vec3_t out )
+{
+	XrPosef grip;
+
+	if( !vr.running || !vr.display_time || vr.space == XR_NULL_HANDLE )
+		return false;
+
+	// vr_debug_hands: the same fake hands VR_UpdateHands draws
+	if( VR_DebugHands( NULL, NULL ))
+	{
+		if( !vr.views_valid )
+			return false;
+		VR_FakeHandPose( hand, &grip );
+	}
+	else if( !VR_GetHandPose( hand, VR_POSE_GRIP, vr.display_time, vr.space, &grip ))
+		return false;
+
+	VR_PlayPosition( &grip.position, out );
+	return true;
+}
+
 static void VR_SetTransition( int transition, double now )
 {
 	vr.transition = transition;
@@ -4712,6 +4776,7 @@ static void VR_Info_f( void )
 		if( VR_HeadlampZone( ))
 			Con_Printf( "VR: left hand at the head flashlight's switch\n" );
 		VR_ReloadInfo( );
+		VR_ClimbInfo( );
 		VR_HandsInfo( );
 	}
 }
@@ -4785,6 +4850,7 @@ void VR_Init( void )
 	Cvar_RegisterVariable( &vr_weaponcollide );
 	Cvar_RegisterVariable( &vr_grab_needgrip );
 	Cvar_RegisterVariable( &vr_debug_offhand );
+	Cvar_RegisterVariable( &vr_debug_handlift );
 	Cvar_RegisterVariable( &vr_twohanded );
 	Cvar_RegisterVariable( &vr_recoil );
 	Cvar_RegisterVariable( &vr_recoil_pending );
@@ -4794,6 +4860,7 @@ void VR_Init( void )
 	VR_WeaponModelsInit( );
 	VR_HandsInit( );
 	VR_ReloadInit( );
+	VR_ClimbInit( );
 	VR_MenuInit( );
 	VR_NoticeInit( );
 	Cvar_RegisterVariable( &vr_weapon_length );

@@ -935,7 +935,7 @@ static void CL_RunUsercmd( local_state_t *from, local_state_t *to, usercmd_t *u,
 		// first prediction of this command: pm_shared left the distance
 		// it really moved the player toward the head in its copy of the cmd
 		if( runfuncs )
-			VR_RoomApplied( VR_CMD_ROOMMOVE( &clgame.pmove->cmd ));
+			VR_RoomApplied( &clgame.pmove->cmd );
 #endif
 
 		// copy results back to client

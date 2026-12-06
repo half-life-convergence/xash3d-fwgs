@@ -47,6 +47,7 @@ qboolean VR_PhysicalCrouch( void ); // the real head is below vr_crouchheight
 qboolean VR_HeadlampZone( void ); // the left controller is beside the left temple, where the trigger switches the flashlight
 qboolean VR_RightHandAim( vec3_t origin, vec3_t angles ); // the weapon hand in the world (grip position, aim angles in view convention), false if not tracked or vr_handweapon 0
 qboolean VR_HandAimPose( int hand, XrPosef *out ); // a hand's aim pose in the play space at this frame's display time, false if not tracked
+qboolean VR_HandPlayPosition( int hand, vec3_t out ); // a hand's grip position in the play space at this frame's display time, game units (VR_PlayPosition), false if not tracked
 void VR_PoseAhead( float distance, float drop, XrPosef *out ); // level, distance metres in front of where the head faces, drop metres below the eyes, facing the head
 qboolean VR_ShowingLoad( void ); // the loading panel is up or the eyes are fading in after it
 void VR_PoseForward( float distance, float drop, XrPosef *out ); // the same, along the play space's forward (where the body faces in the game) instead of the head's
@@ -158,6 +159,15 @@ void VR_ReloadCommand( usercmd_t *cmd ); // from VR_CreateMove: presses reload w
 void VR_ReloadEject( void );       // the reload button went down with vr_manualreload: drop the magazine
 void VR_AddHeldAmmo( const vec3_t origin, const vec3_t angles ); // after VR_AddHands
 void VR_ReloadInfo( void );        // for vr_info
+
+// vr_climb.c: ladders climbed hand over hand
+void VR_ClimbInit( void );          // registers its cvar, from VR_Init
+void VR_UpdateClimb( const qboolean valid[2], const vec3_t tracked[2], const vec3_t drawn[2], const vec3_t head, float head_yaw, qboolean left_busy ); // from VR_UpdateHands, after both hands are placed
+void VR_ClimbCommand( usercmd_t *cmd, float stick ); // from VR_CreateMove: the ladder flags and the climb; stick is the move stick's forward push
+void VR_ClimbPaused( usercmd_t *cmd ); // ... instead, while the pause menu is up
+qboolean VR_ClimbHolding( int hand ); // the hand grips a ladder
+qboolean VR_Climbing( void );      // a hand grips a ladder, or the player climbs over its top: the climb moves the player
+void VR_ClimbInfo( void );         // for vr_info
 
 // vr_input.c
 void VR_HandFingers( int hand, float *trigger, float *squeeze ); // 0 to 1, for the hand poses

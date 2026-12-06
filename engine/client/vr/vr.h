@@ -75,7 +75,7 @@ void VR_ListenerView( struct ref_viewpass_s *rvp );
 // writes back how far the player really moved
 struct usercmd_s;
 void VR_RoomRequest( struct usercmd_s *cmd );
-void VR_RoomApplied( const float *moved );
+void VR_RoomApplied( const struct usercmd_s *cmd );
 
 // controllers (vr_input.c), around the client's CL_CreateMove in CL_CreateCmd:
 // VR_PreCreateMove syncs the actions and turns the view, VR_CreateMove adds
@@ -96,6 +96,8 @@ void VR_SetAngles( float *viewangles );
 // (networked in 6 bits, see delta.lst; keep the hlsdk side in step)
 #define VR_CMD_FLAGS( cmd ) (( cmd )->reserved[0] )
 #define VR_CMDF_INSTANTDUCK 1 // finish a duck on the ground at once, no 0.4 s TIME_TO_DUCK
+#define VR_CMDF_GRABLADDERS 2 // ladders hold the player only while a hand grips one (vr_climb.c)
+#define VR_CMDF_CLIMB       4 // a hand grips a ladder: VR_CMD_ROOMMOVE is the climb, not room scale
 
 // called by the renderer's buffer swap, before the desktop window swaps:
 // if the eyes weren't rendered this frame (menus, loading), copies the

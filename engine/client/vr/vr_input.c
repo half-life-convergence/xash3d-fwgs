@@ -950,6 +950,7 @@ void VR_CreateMove( usercmd_t *cmd )
 		cmd->buttons = 0;
 		cmd->impulse = 0;
 		cmd->forwardmove = cmd->sidemove = cmd->upmove = 0.0f;
+		VR_ClimbPaused( cmd );
 		VR_AimFromHand( cmd );
 		return;
 	}
@@ -1030,6 +1031,9 @@ void VR_CreateMove( usercmd_t *cmd )
 		cmd->forwardmove += dx * fwd;
 		cmd->sidemove += -dy * side; // sidemove is positive to the right
 	}
+
+	// on a ladder: the climb, and the stick pushed forward climbs instead of walking
+	VR_ClimbCommand( cmd, my );
 
 	// last: it turns all of the command's movement, keyboard included
 	VR_AimFromHand( cmd );
