@@ -146,6 +146,7 @@ void VR_DesktopPassEnd( const struct ref_viewpass_s *rvp );
 // message, CL_HudMessage): true if VR shows it as a notice of its own
 // (vr_notify.c), so the HUD's version (which names keys) is held back
 qboolean VR_HudText( const char *name );
+void VR_HapticShake( const byte *buf, int size ); // the ScreenShake user message: the hands rumble too
 
 #endif // XASH_OPENXR
 

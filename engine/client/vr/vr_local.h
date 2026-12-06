@@ -188,9 +188,43 @@ void VR_ClimbApplied( const float *moved ); // how far pm_shared really moved th
 qboolean VR_Climbing( void );      // a hand grips a ladder, or the player climbs over its top: the climb moves the player
 void VR_ClimbInfo( void );         // for vr_info
 
+// vr_haptics.c: every vibration, by preset, so the same kind of thing feels the same
+typedef enum
+{
+	VR_HAP_HOVER = 0,    // pointing moved onto a menu button
+	VR_HAP_TICK,         // something is in reach, or let go
+	VR_HAP_PRESS,        // a trigger pressed down on a menu button
+	VR_HAP_CLICK,        // a button did something
+	VR_HAP_TOUCH,        // a finger or the gun pressed a button in the world
+	VR_HAP_GRAB,         // took hold of something
+	VR_HAP_SNAP,         // something went into place
+	VR_HAP_SOFT,         // a gentle pulse (charger ticks)
+	VR_HAP_IMPACT,       // the hand ran into a wall
+	VR_HAP_KNOCK,        // a hard melee hit
+	VR_HAP_RECOIL,       // a light gun's shot
+	VR_HAP_RECOIL_HEAVY, // a heavy gun's shot
+	VR_HAP_ROCKET,       // the RPG's launch
+	VR_HAP_EXPLOSION,    // hold: the ground shakes
+	VR_HAP_HUM,          // hold: something running in the hand
+	VR_HAP_TENSION,      // hold: a rising load, by level
+	VR_HAP_COUNT
+} vr_haptic_t;
+
+#define VR_HAPTIC_BOTH 2 // a hand argument for both hands
+
+void VR_HapticsInit( void );   // its cvar and command, from VR_Init
+void VR_HapticPlay( int hand, vr_haptic_t preset, float scale ); // a one-shot, scale 1 as tuned
+void VR_HapticHold( int hand, vr_haptic_t preset, float level ); // a hold this frame, level 0 to 1; ask every frame
+void VR_HapticRecoil( float punch, qboolean twohanded ); // a shot, from VR_UpdateRecoil
+void VR_WeaponHaptics( const usercmd_t *cmd ); // from VR_CreateMove: the egon's hum, the gauss's charge
+void VR_UpdateHaptics( void ); // once a frame, from VR_PollEvents: plays and stops the holds
+void VR_ResetHaptics( void );  // from VR_Shutdown
+void VR_HapticsInfo( void );   // for vr_info
+
 // vr_input.c
 void VR_HandFingers( int hand, float *trigger, float *squeeze ); // 0 to 1, for the hand poses
-void VR_Haptic( int hand, float seconds, float amplitude ); // a buzz in a controller, amplitude 0 to 1
+void VR_HapticOutput( int hand, float seconds, float amplitude ); // a raw buzz, amplitude 0 to 1; use the presets (VR_HapticPlay) instead
+void VR_HapticStop( int hand );
 const char *VR_InputName( const char *action ); // what to call the button bound to an action ("use", "jump", "reload", "next", "alt") on the controller in use, for notices
 qboolean VR_AutoCrouch( void );  // vr_autocrouch: jumping tucks the legs up
 

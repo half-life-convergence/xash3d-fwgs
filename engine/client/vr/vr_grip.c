@@ -540,14 +540,14 @@ void VR_GripEdit( const model_t *model, const vec3_t right_origin, const vec3_t 
 		vrg.drag_grip = g;
 		Matrix3x4_Copy( vrg.drag_hand_start, rel );
 		VR_GripMatrix( g->offset, g->angles, vrg.drag_grip_start );
-		VR_Haptic( VR_HAND_LEFT, 0.03f, 0.5f );
+		VR_HapticPlay( VR_HAND_LEFT, VR_HAP_GRAB, 0.85f );
 		return;
 	}
 
 	if( left_squeeze < 0.3f || vrg.drag_grip != g )
 	{
 		vrg.dragging = false;
-		VR_Haptic( VR_HAND_LEFT, 0.02f, 0.3f );
+		VR_HapticPlay( VR_HAND_LEFT, VR_HAP_TICK, 1.0f );
 		Con_Printf( "VR: %s grip %.2f %.2f %.2f %.1f %.1f %.1f (vr_grip_save keeps it)\n", g->name,
 			g->offset[0], g->offset[1], g->offset[2], g->angles[0], g->angles[1], g->angles[2] );
 		return;

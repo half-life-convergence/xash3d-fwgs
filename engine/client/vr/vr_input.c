@@ -37,6 +37,7 @@ static PFN_xrCreateActionSpace                 pxrCreateActionSpace;
 static PFN_xrLocateSpace                       pxrLocateSpace;
 static PFN_xrDestroySpace                      pxrDestroySpace;
 static PFN_xrApplyHapticFeedback               pxrApplyHapticFeedback;
+static PFN_xrStopHapticFeedback                pxrStopHapticFeedback;
 
 static CVAR_DEFINE_AUTO( vr_turnmode, "0", FCVAR_ARCHIVE, "right stick turning: 0 = snap (comfortable), 1 = smooth" );
 static CVAR_DEFINE_AUTO( vr_snapturn, "45", FCVAR_ARCHIVE, "degrees per snap turn" );
@@ -302,7 +303,8 @@ static qboolean VR_LoadInputProcs( void )
 		&& VR_LOAD_PROC( xrCreateActionSpace )
 		&& VR_LOAD_PROC( xrLocateSpace )
 		&& VR_LOAD_PROC( xrDestroySpace )
-		&& VR_LOAD_PROC( xrApplyHapticFeedback );
+		&& VR_LOAD_PROC( xrApplyHapticFeedback )
+		&& VR_LOAD_PROC( xrStopHapticFeedback );
 }
 
 static XrPath VR_Path( const char *str )
@@ -659,12 +661,13 @@ void VR_HandFingers( int hand, float *trigger, float *squeeze )
 }
 
 /*
-VR_Haptic
+VR_HapticOutput
 
-A short buzz in one controller. Fire and forget: the runtime plays it on
-its own, nothing waits.
+A buzz in one controller, as is. Fire and forget: the runtime plays it on
+its own, nothing waits. Everything else uses the presets in vr_haptics.c,
+which call this.
 */
-void VR_Haptic( int hand, float seconds, float amplitude )
+void VR_HapticOutput( int hand, float seconds, float amplitude )
 {
 	XrHapticActionInfo info = { XR_TYPE_HAPTIC_ACTION_INFO };
 	XrHapticVibration vib = { XR_TYPE_HAPTIC_VIBRATION };
@@ -678,6 +681,19 @@ void VR_Haptic( int hand, float seconds, float amplitude )
 	vib.frequency = XR_FREQUENCY_UNSPECIFIED;
 	vib.amplitude = bound( 0.0f, amplitude, 1.0f );
 	pxrApplyHapticFeedback( VR_GetSession( ), &info, (const XrHapticBaseHeader *)&vib );
+}
+
+// stops whatever VR_HapticOutput is playing in a controller
+void VR_HapticStop( int hand )
+{
+	XrHapticActionInfo info = { XR_TYPE_HAPTIC_ACTION_INFO };
+
+	if( !vri.initialized || hand < 0 || hand > 1 || VR_GetSession( ) == XR_NULL_HANDLE )
+		return;
+
+	info.action = vri.actions[VR_ACT_HAPTIC];
+	info.subactionPath = vri.hand_paths[hand];
+	pxrStopHapticFeedback( VR_GetSession( ), &info );
 }
 
 static void VR_ReadActions( void )
@@ -822,7 +838,7 @@ void VR_PreCreateMove( float frametime )
 	{
 		vri.running = !vri.running;
 		vri.run_still = 0.0;
-		VR_Haptic( VR_HAND_LEFT, 0.03f, vri.running ? 0.5f : 0.25f );
+		VR_HapticPlay( VR_HAND_LEFT, VR_HAP_CLICK, vri.running ? 0.85f : 0.4f );
 		Con_Reportf( "VR: running %s\n", vri.running ? "on" : "off" );
 	}
 	vri.run_was_down = vri.run_button;
@@ -842,7 +858,7 @@ void VR_PreCreateMove( float frametime )
 		if( cls.key_dest == key_game && VR_HoldsWeapon( ))
 		{
 			vri.holster_pending = true;
-			VR_Haptic( VR_HAND_RIGHT, 0.04f, 0.4f );
+			VR_HapticPlay( VR_HAND_RIGHT, VR_HAP_CLICK, 0.7f );
 			Con_Reportf( "VR: putting the weapon away\n" );
 		}
 	}
@@ -1230,6 +1246,9 @@ void VR_CreateMove( usercmd_t *cmd )
 
 	// last: it turns all of the command's movement, keyboard included
 	VR_AimFromHand( cmd );
+
+	// the buttons are final now
+	VR_WeaponHaptics( cmd );
 
 	// the netcode sends these as whole units, cut toward zero (delta.lst,
 	// 12 bits, multiplier 1), but the client predicts with what's here. Send

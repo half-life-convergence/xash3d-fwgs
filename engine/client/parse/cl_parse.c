@@ -2301,6 +2301,10 @@ void CL_ParseUserMessage( sizebuf_t *msg, int svc_num, connprotocol_t proto )
 		if( VR_HudText( (const char *)pbuf ))
 			return;
 	}
+
+	// the ground shakes: the hands rumble too (the client still shakes)
+	if( !Q_strcmp( clgame.msg[i].name, "ScreenShake" ))
+		VR_HapticShake( pbuf, iSize );
 #endif
 
 	if( clgame.msg[i].func )

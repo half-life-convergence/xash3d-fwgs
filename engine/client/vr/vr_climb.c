@@ -439,8 +439,7 @@ qboolean VR_StartVault( float yaw )
 			vrc.mantle_blocked = false;
 			vrc.vault = true;
 			VectorClear( vrc.carry );
-			VR_Haptic( VR_HAND_LEFT, 0.04f, 0.4f );
-			VR_Haptic( VR_HAND_RIGHT, 0.04f, 0.4f );
+			VR_HapticPlay( VR_HAPTIC_BOTH, VR_HAP_GRAB, 0.7f );
 			Con_Reportf( "VR: mantling onto an obstacle %.1f units up%s: box bottom to %.1f, %.0f units toward %.0f degrees\n",
 				floor_z - bottom, ducked ? ", ducking" : "", top, forward, yaw );
 			return true;
@@ -634,7 +633,7 @@ void VR_UpdateClimb( const qboolean valid[2], const vec3_t tracked[2], const vec
 			vrc.ladder = number;
 			VectorCopy( mins, vrc.absmin );
 			VectorCopy( maxs, vrc.absmax );
-			VR_Haptic( hand, 0.04f, 0.6f );
+			VR_HapticPlay( hand, VR_HAP_GRAB, 1.0f );
 		}
 
 		if( squeeze >= VR_CLIMB_HOLD )

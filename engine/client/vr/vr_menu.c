@@ -257,6 +257,7 @@ static const vr_menu_option_t vr_opt_crouchheight = VR_OPT_RANGE( "vr_crouchheig
 static const vr_menu_option_t vr_opt_instantduck = VR_OPT_ONOFF( "vr_instantduck" );
 static const vr_menu_option_t vr_opt_volume = VR_OPT_RANGE( "volume", 0.0f, 1.0f, 0.1f, 100.0f, "%.0f%%", "Off" );
 static const vr_menu_option_t vr_opt_music = VR_OPT_RANGE( "MP3Volume", 0.0f, 1.0f, 0.1f, 100.0f, "%.0f%%", "Off" );
+static const vr_menu_option_t vr_opt_haptics = VR_OPT_RANGE( "vr_haptics", 0.0f, 2.0f, 0.25f, 100.0f, "%.0f%%", "Off" );
 static const vr_menu_option_t vr_opt_renderscale = VR_OPT_RANGE( "vr_renderscale", 0.5f, 2.0f, 0.1f, 100.0f, "%.0f%%", NULL );
 static const vr_menu_option_t vr_opt_msaa = VR_OPT_LIST( "vr_msaa", vr_values_msaa, vr_names_msaa );
 static const vr_menu_option_t vr_opt_mirror = VR_OPT_LIST( "vr_mirror", vr_values_offon, vr_names_mirror );
@@ -326,7 +327,7 @@ static const vr_menu_item_t vr_menu_mainquit_items[] =
 static const vr_menu_item_t vr_menu_config_items[] =
 {
 	{ "Controls", "Change turning, movement and crouch settings", VR_MA_PAGE, VR_BTN_CONTROLS, VR_PAGE_CONTROLS },
-	{ "Audio", "Change sound and music volume", VR_MA_PAGE, VR_BTN_AUDIO, VR_PAGE_AUDIO },
+	{ "Audio", "Change sound and music volume, and vibration", VR_MA_PAGE, VR_BTN_AUDIO, VR_PAGE_AUDIO },
 	{ "Video", "Change resolution, anti-aliasing and desktop view", VR_MA_PAGE, VR_BTN_VIDEO, VR_PAGE_VIDEO },
 	{ "Game options", "Reloading, recoil, room scale and comfort.", VR_MA_PAGE, VR_BTN_GAMEOPTIONS, VR_PAGE_GAME },
 	{ "Done", "Go back to the previous menu", VR_MA_BACK, VR_BTN_DONE },
@@ -349,6 +350,7 @@ static const vr_menu_item_t vr_menu_audio_items[] =
 {
 	VR_ROW( "Volume", "Sound effects and voices.", vr_opt_volume ),
 	VR_ROW( "Music volume", "The soundtrack.", vr_opt_music ),
+	VR_ROW( "Vibration", "How strongly the controllers vibrate.", vr_opt_haptics ),
 	{ "Done", "", VR_MA_BACK, VR_BTN_DONE },
 };
 
@@ -1777,7 +1779,7 @@ void VR_MenuUpdate( void )
 			if( hover >= 0 )
 			{
 				VR_MenuSound( VR_SND_MOVE );
-				VR_Haptic( vrm.hand, 0.015f, 0.25f );
+				VR_HapticPlay( vrm.hand, VR_HAP_HOVER, 1.0f );
 				Con_Reportf( "VR: menu pointing at %s\n", vr_menu_pages[vrm.page].items[hover].label );
 			}
 		}
@@ -1789,7 +1791,7 @@ void VR_MenuUpdate( void )
 	{
 		vrm.pressed = vrm.hover;
 		vrm.pressed_part = vrm.hover_part;
-		VR_Haptic( vrm.hand, 0.02f, 0.4f );
+		VR_HapticPlay( vrm.hand, VR_HAP_PRESS, 1.0f );
 	}
 	if( release )
 	{
@@ -1813,7 +1815,7 @@ void VR_MenuUpdate( void )
 			VR_MenuSound( VR_SND_DENY );
 		else if( item->action != VR_MA_OPTION )
 			VR_MenuSound( VR_SND_SELECT );
-		VR_Haptic( vrm.hand, 0.04f, 0.6f );
+		VR_HapticPlay( vrm.hand, VR_HAP_CLICK, 1.0f );
 		Con_Reportf( "VR: menu: %s\n", item->label );
 		VR_MenuActivate( index, vrm.hover_part, item->action );
 	}

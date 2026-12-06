@@ -2962,6 +2962,8 @@ static void VR_UpdateRecoil( void )
 
 	vr_recoil_pending.value = 0.0f; // taken; only the value is shared
 
+	VR_HapticRecoil( punch, vr.grab_point >= 0 );
+
 	if( punch > 0.0f && vr_recoil.value > 0.0f )
 	{
 		// from rest, a spring kicked with v peaks at v / (omega * e)
@@ -3139,7 +3141,10 @@ static void VR_OffhandWeapon( void )
 	}
 
 	if( vr.grab_point < 0 && vr.grab_near >= 0 && ( !vr_grab_needgrip.value || squeeze >= VR_GRAB_HOLD ))
+	{
 		vr.grab_point = vr.grab_near;
+		VR_HapticPlay( off, VR_HAP_GRAB, 1.0f );
+	}
 
 	if( vr.grab_point >= 0 )
 	{
@@ -3204,6 +3209,33 @@ static void VR_OffhandWeapon( void )
 }
 
 /*
+VR_WallHaptics
+
+A knock when a hand or the barrel runs into a wall (vr.hand_blocked
+turning on), once it had been clear for VR_WALL_REARM, so a hand
+scraping along a wall or jittering at its surface doesn't buzz on and
+off.
+*/
+#define VR_WALL_REARM 0.15 // seconds
+
+static void VR_WallHaptics( void )
+{
+	static qboolean was_blocked[2];
+	static double clear_since[2];
+
+	for( int hand = 0; hand < 2; hand++ )
+	{
+		qboolean blocked = vr.hand_valid[hand] && vr.hand_blocked[hand];
+
+		if( blocked && !was_blocked[hand] && host.realtime - clear_since[hand] >= VR_WALL_REARM )
+			VR_HapticPlay( hand, VR_HAP_IMPACT, 1.0f );
+		if( !blocked && was_blocked[hand] )
+			clear_since[hand] = host.realtime;
+		was_blocked[hand] = blocked;
+	}
+}
+
+/*
 VR_PublishTouch
 
 For pressing buttons and turning wheels by hand (hlsdk's
@@ -3236,11 +3268,11 @@ static void VR_PublishTouch( qboolean gun, float body_yaw )
 		qboolean free;
 
 		if( haptic & ( 16 << hand ))
-			VR_Haptic( hand, 0.07f, 1.0f );
+			VR_HapticPlay( hand, VR_HAP_KNOCK, 1.0f );
 		else if( haptic & ( 1 << hand ))
-			VR_Haptic( hand, 0.03f, 0.7f );
+			VR_HapticPlay( hand, VR_HAP_TOUCH, 1.0f );
 		else if( haptic & ( 4 << hand ))
-			VR_Haptic( hand, 0.04f, 0.25f );
+			VR_HapticPlay( hand, VR_HAP_SOFT, 1.0f );
 
 		if( !vr_touchbuttons.value || cls.state != ca_active || !vr.hand_valid[hand] || VR_ClimbHolding( hand ))
 			continue;
@@ -3453,6 +3485,7 @@ static void VR_UpdateHands( const ref_viewpass_t *rvp, const vec3_t head )
 	if( !vr_handweapon.value || !vr.hand_valid[VR_HAND_RIGHT] || !Cvar_VariableValue( "r_drawviewmodel" ))
 		held = NULL;
 	VR_AddHands( vr.hand_valid, (const vec3_t *)vr.hand_origin, (const vec3_t *)vr.hand_angles, held, vr.hand_pose );
+	VR_WallHaptics( );
 	VR_PublishTouch( clgame.viewent.model && vr_handweapon.value && vr.hand_valid[VR_HAND_RIGHT], rvp->viewangles[YAW] );
 	if( vr.hand_valid[VR_HAND_LEFT] )
 		VR_AddHeldAmmo( vr.hand_origin[VR_HAND_LEFT], vr.hand_angles[VR_HAND_LEFT] );
@@ -4363,6 +4396,7 @@ static void VR_DestroySession( void )
 	}
 
 	VR_DestroySwapchains( );
+	VR_ResetHaptics( );
 	VR_ShutdownInput( );
 
 	if( vr.space != XR_NULL_HANDLE )
@@ -4463,7 +4497,10 @@ void VR_PollEvents( void )
 	}
 
 	if( vr.running )
+	{
 		VR_MainMenuStart( );
+		VR_UpdateHaptics( );
+	}
 }
 
 /*
@@ -5113,6 +5150,7 @@ static void VR_Info_f( void )
 		if( VR_HeadlampZone( ))
 			Con_Printf( "VR: left hand at the head flashlight's switch\n" );
 		VR_ReloadInfo( );
+		VR_HapticsInfo( );
 		VR_ClimbInfo( );
 		VR_HandsInfo( );
 		VR_GripInfo( clgame.viewent.model );
@@ -5247,6 +5285,7 @@ void VR_Init( void )
 	VR_WeaponModelsInit( );
 	VR_HandsInit( );
 	VR_ReloadInit( );
+	VR_HapticsInit( );
 	VR_ClimbInit( );
 	VR_MenuInit( );
 	VR_GripInit( );

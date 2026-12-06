@@ -276,14 +276,14 @@ void VR_UpdateReload( const model_t *weapon, const model_t *drawn, qboolean gun_
 	// take ammo from over the shoulder with a fresh squeeze
 	zone = VR_ShoulderZone( off_tracked, head_origin, head_yaw ) && VR_ReloadNeeded( w );
 	if( zone && !vrr.in_zone && !vrr.holding )
-		VR_Haptic( VR_HAND_LEFT, 0.02f, 0.3f ); // a tick: ammo is here
+		VR_HapticPlay( VR_HAND_LEFT, VR_HAP_TICK, 1.0f ); // ammo is here
 	vrr.in_zone = zone;
 
 	if( !vrr.holding && zone && !vrr.squeeze_down && squeeze >= VR_RELOAD_HOLD )
 	{
 		vrr.holding = w;
 		vrr.holding_index = index;
-		VR_Haptic( VR_HAND_LEFT, 0.05f, 0.6f );
+		VR_HapticPlay( VR_HAND_LEFT, VR_HAP_GRAB, 1.0f );
 	}
 
 	if( squeeze >= VR_RELOAD_HOLD )
@@ -301,8 +301,8 @@ void VR_UpdateReload( const model_t *weapon, const model_t *drawn, qboolean gun_
 		vrr.holding = NULL;
 		vrr.press_start = host.realtime;
 		vrr.press_until = host.realtime + ( cl_lw.value ? VR_RELOAD_PRESS : VR_RELOAD_PRESS_BLIND );
-		VR_Haptic( VR_HAND_LEFT, 0.08f, 1.0f );
-		VR_Haptic( VR_HAND_RIGHT, 0.08f, 0.8f );
+		VR_HapticPlay( VR_HAND_LEFT, VR_HAP_SNAP, 1.0f );
+		VR_HapticPlay( VR_HAND_RIGHT, VR_HAP_SNAP, 0.8f );
 		Con_Reportf( "VR: ammo in %s, reloading\n", weapon->name );
 	}
 }
@@ -330,7 +330,7 @@ void VR_ReloadEject( void )
 		return; // nothing in it, or a reload under way
 
 	vrr.eject_pending = true;
-	VR_Haptic( VR_HAND_RIGHT, 0.04f, 0.5f );
+	VR_HapticPlay( VR_HAND_RIGHT, VR_HAP_CLICK, 0.85f );
 
 	if( vrr.eject_sound >= 0 )
 		S_StartSound( vrr.magwell_spot, 0, CHAN_AUTO, vrr.eject_sound, VOL_NORM, ATTN_NORM, PITCH_NORM, 0 );
