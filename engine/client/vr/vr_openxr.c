@@ -2147,8 +2147,14 @@ void VR_RoomApplied( const usercmd_t *cmd )
 {
 	const float *moved = VR_CMD_ROOMMOVE( cmd );
 
-	if( !vr.running || FBitSet( VR_CMD_FLAGS( cmd ), VR_CMDF_CLIMB ))
+	if( !vr.running )
 		return;
+
+	if( FBitSet( VR_CMD_FLAGS( cmd ), VR_CMDF_CLIMB ))
+	{
+		VR_ClimbApplied( moved ); // vr_climb.c keeps the head where the hands pulled it
+		return;
+	}
 
 	vr.room_gap[0] -= moved[0];
 	vr.room_gap[1] -= moved[1];
@@ -2165,6 +2171,12 @@ void VR_RoomShift( const vec3_t box_move )
 {
 	vr.room_gap[0] -= box_move[0];
 	vr.room_gap[1] -= box_move[1];
+}
+
+// the head's horizontal offset from the collision box, world axes
+float VR_RoomGap( int axis )
+{
+	return ( axis == 0 || axis == 1 ) ? vr.room_gap[axis] : 0.0f;
 }
 
 /*

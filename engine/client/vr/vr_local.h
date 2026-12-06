@@ -50,6 +50,7 @@ qboolean VR_RightHandAim( vec3_t origin, vec3_t angles ); // the weapon hand in 
 qboolean VR_HandAimPose( int hand, XrPosef *out ); // a hand's aim pose in the play space at this frame's display time, false if not tracked
 qboolean VR_HandPlayPosition( int hand, vec3_t out ); // a hand's grip position in the play space at this frame's display time, game units (VR_PlayPosition), false if not tracked
 void VR_RoomShift( const vec3_t box_move ); // the box moved without the head: the room scale gap takes it up
+float VR_RoomGap( int axis ); // the head's offset from the box along a horizontal world axis, game units
 void VR_PoseAhead( float distance, float drop, XrPosef *out ); // level, distance metres in front of where the head faces, drop metres below the eyes, facing the head
 qboolean VR_ShowingLoad( void ); // the loading panel is up or the eyes are fading in after it
 void VR_PoseForward( float distance, float drop, XrPosef *out ); // the same, along the play space's forward (where the body faces in the game) instead of the head's
@@ -180,6 +181,7 @@ void VR_ClimbCommand( usercmd_t *cmd, float stick ); // from VR_CreateMove: the 
 void VR_ClimbPaused( usercmd_t *cmd ); // ... instead, while the pause menu is up
 qboolean VR_ClimbHolding( int hand ); // the hand grips a ladder
 qboolean VR_StartVault( float yaw ); // mantle onto a low obstacle along yaw (world degrees) if there's one; from the right stick's up flick
+void VR_ClimbApplied( const float *moved ); // how far pm_shared really moved the box for a climbing command
 qboolean VR_Climbing( void );      // a hand grips a ladder, or the player climbs over its top: the climb moves the player
 void VR_ClimbInfo( void );         // for vr_info
 

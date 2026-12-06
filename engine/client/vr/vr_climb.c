@@ -65,6 +65,8 @@ GNU General Public License for more details.
 #define VR_CLIMB_PRESS_OWED  4.0f  // ... with at most this much of it not yet seen to move the box
 #define VR_CLIMB_PRESS_LEAK  8.0f  // units a second of that forgotten (the box was blocked)
 #define VR_CLIMB_PRESS_YIELD 4.0f  // the hand pushing the box back this far (net) from the ladder stops it for the climb
+#define VR_CLIMB_PRESS_EXACT 0.0625f // the box moved within this of what was sent: nothing blocked it
+#define VR_CLIMB_HEAD_AHEAD 8.0f   // a blocked pull toward the ladder takes the head at most this far ahead of the box center
 #define VR_VAULT_MIN       20.0f // mantling onto an obstacle: its top at least this far above the box bottom (lower is a step, walked up)...
 #define VR_VAULT_MAX       56.0f // ... and at most this far (about waist to chest height)
 #define VR_VAULT_REACH     32.0f // ... and within this far ahead
@@ -95,9 +97,14 @@ static struct
 	qboolean vault; // the mantle is onto an obstacle (VR_StartVault), not off a ladder
 
 	float    press_owed; // units the box was asked to move into the ladder and wasn't yet seen to
-	float    press_last; // the box's origin along the ladder's thin axis last command
-	qboolean press_valid; // press_last is set
+	qboolean press_valid; // the press_* of the last command are set
 	float    press_away; // units the hand pushed the box back from the ladder this climb, net
+	float    press_step; // units the last command's press asked toward the ladder
+	float    press_sent; // units the last command sent toward the ladder in all (pull + press, rounded)
+	float    press_dir; // the last command's toward-the-ladder sign along press_axis
+	int      press_axis; // the ladder's thin axis, 0 or 1
+	vec3_t   applied; // how far pm_shared really moved the box for the last climbing command (VR_ClimbApplied)
+	qboolean applied_valid; // applied arrived since VR_ClimbPress last looked
 
 	qboolean jump_was_down;
 	float    climbed; // units moved by climbing since the last grab, for vr_info
@@ -677,10 +684,15 @@ far face, as Half-Life's own ladders hold the player: many ladders run
 through hoops (a safety cage) or a hatch only that fits, while the
 hands hold on at arm's length. Only across the ladder's thin side, when
 the box is in front of it (not beside its end). The head stays where it
-is: what the box is seen to move toward the ladder goes into the room
-scale gap (VR_RoomShift), so the view doesn't slide; what's asked for
-but not seen (the box is blocked) is at most VR_CLIMB_PRESS_OWED, and
-leaks away. Once the hand pushes the box back from the ladder (more than
+is: when the box moved exactly as sent (pm_shared's answer,
+VR_ClimbApplied), the press part goes into the room scale gap
+(VR_RoomShift), so the view doesn't slide, while the hands' own pull
+moves the head with the box. A pull toward the ladder the box couldn't
+follow (it's against the wall behind the ladder) still takes the head
+toward it, up to VR_CLIMB_HEAD_AHEAD ahead of the box center: the head
+goes where the hands pulled it, so it never drifts away from the ladder
+push by push. What's asked for but not seen (the box is blocked) is at
+most VR_CLIMB_PRESS_OWED, and leaks away. Once the hand pushes the box back from the ladder (more than
 VR_CLIMB_PRESS_YIELD, net), it stops for the rest of the climb: the
 player leans back as far as the arm takes them.
 */
@@ -692,23 +704,44 @@ static void VR_ClimbPress( float dt, vec3_t move )
 	float left = dir > 0.0f ? hi - ( o + 16.0f ) : ( o - 16.0f ) - lo; // to the far face
 	float step;
 
-	// credit what the box moved toward the ladder since the last command
-	if( vrc.press_valid )
+	// what the last command did across the ladder: the head goes exactly as
+	// far as the hands asked (pull = sent - press), the box as far as it could
+	if( vrc.press_valid && vrc.applied_valid && vrc.press_axis == axis )
 	{
-		float got = bound( 0.0f, ( o - vrc.press_last ) * dir, vrc.press_owed );
+		float d = vrc.applied[axis] * vrc.press_dir; // the box, toward the ladder
+		float pull = vrc.press_sent - vrc.press_step;
+		float g = VR_RoomGap( axis ) * vrc.press_dir; // the head ahead of the box, toward the ladder
+		float shift = 0.0f; // the head's offset from the box changes by this, toward the ladder
 
-		if( got > 0.0f )
+		if( fabsf( d - vrc.press_sent ) <= VR_CLIMB_PRESS_EXACT )
 		{
-			vec3_t shift = { 0.0f, 0.0f, 0.0f };
+			// the box moved as sent: the press moved it without the head
+			shift = -vrc.press_step;
+			vrc.press_owed = Q_max( 0.0f, vrc.press_owed - vrc.press_step );
+		}
+		else if( d < pull && g < VR_CLIMB_HEAD_AHEAD )
+		{
+			// blocked (against the wall behind the ladder) or pushed out by
+			// something: the head still goes where the hands pulled it, as
+			// far as a little ahead of the box center (still over the box,
+			// so never into a wall)
+			shift = Q_min( pull - d, VR_CLIMB_HEAD_AHEAD - g );
+		}
 
-			shift[axis] = got * dir;
-			VR_RoomShift( shift );
-			vrc.press_owed -= got;
+		if( shift != 0.0f )
+		{
+			vec3_t box = { 0.0f, 0.0f, 0.0f };
+
+			box[axis] = -shift * vrc.press_dir; // VR_RoomShift takes how the box moved against the head
+			VR_RoomShift( box );
 		}
 	}
 	vrc.press_owed = Q_max( 0.0f, vrc.press_owed - VR_CLIMB_PRESS_LEAK * dt );
-	vrc.press_last = o;
 	vrc.press_valid = true;
+	vrc.press_axis = axis;
+	vrc.press_dir = dir;
+	vrc.press_step = 0.0f;
+	vrc.applied_valid = false;
 
 	// the hand pushed the player back (net, so tracking jitter and pulls
 	// that wobble don't count): let them, for the rest of the climb
@@ -727,6 +760,24 @@ static void VR_ClimbPress( float dt, vec3_t move )
 
 	move[axis] += step * dir;
 	vrc.press_owed += step;
+	vrc.press_step = step;
+}
+
+/*
+VR_ClimbApplied
+
+From VR_RoomApplied, on a climbing command's first prediction: how far
+pm_shared's PM_ClimbMove really moved the box (it writes that back into
+its copy of the command). VR_ClimbPress compares it with what was sent.
+Added up: a long command is predicted in halves (CL_RunUsercmd), the
+second with no move.
+*/
+void VR_ClimbApplied( const float *moved )
+{
+	if( !vrc.applied_valid )
+		VectorClear( vrc.applied );
+	VectorAdd( vrc.applied, moved, vrc.applied );
+	vrc.applied_valid = true;
 }
 
 /*
@@ -777,6 +828,7 @@ void VR_ClimbCommand( usercmd_t *cmd, float stick )
 		// on the ledge the game keeps the player ducked while standing won't fit
 		if( vrc.mantle_duck )
 			SetBits( cmd->buttons, IN_DUCK );
+		vrc.press_valid = false; // VR_ClimbPress starts over if the hands hold on again
 
 		if( bottom < vrc.mantle_top )
 			move[2] = Q_min( step, vrc.mantle_top - bottom );
@@ -831,6 +883,7 @@ void VR_ClimbCommand( usercmd_t *cmd, float stick )
 
 	SetBits( VR_CMD_FLAGS( cmd ), VR_CMDF_CLIMB );
 	VR_ClimbSend( cmd, move );
+	vrc.press_sent = VR_CMD_ROOMMOVE( cmd )[vrc.press_axis] * vrc.press_dir; // what pm_shared gets, rounded
 
 	// hanging on: the stick climbs instead of walking
 	cmd->forwardmove = cmd->sidemove = cmd->upmove = 0.0f;
@@ -852,6 +905,7 @@ void VR_ClimbPaused( usercmd_t *cmd )
 
 	SetBits( VR_CMD_FLAGS( cmd ), VR_CMDF_GRABLADDERS );
 	vrc.prev_valid = false;
+	vrc.press_valid = false;
 	if( VR_Climbing( ))
 		SetBits( VR_CMD_FLAGS( cmd ), VR_CMDF_CLIMB );
 }
