@@ -363,6 +363,7 @@ static void VR_ResolveGrabPoses( void )
 void VR_LoadModels( void )
 {
 	VR_LoadWeaponModels( );
+	VR_LoadGrips( ); // after the VR models: they need none
 	VR_LoadHandModel( );
 	VR_ResolveGrabPoses( );
 	VR_LoadReloadModels( );

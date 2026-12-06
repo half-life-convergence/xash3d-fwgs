@@ -160,6 +160,15 @@ qboolean VR_ManualReload( void );  // vr_manualreload: no reload button, no auto
 void VR_ReloadCommand( usercmd_t *cmd ); // from VR_CreateMove: presses reload when the ammo went in, sends the eject
 void VR_ReloadEject( void );       // the reload button went down with vr_manualreload: drop the magazine
 void VR_AddHeldAmmo( const vec3_t origin, const vec3_t angles ); // after VR_AddHands
+// vr_grip.c: where the right hand holds each of Half-Life's weapon models
+void VR_GripInit( void ); // cvars and commands, from VR_Init
+void VR_LoadGrips( void ); // with the map, from VR_LoadModels
+int VR_GripVersion( void ); // changes whenever a grip does
+void VR_GripPoint( const model_t *model, const vec3_t point, vec3_t out ); // a model point (forward, left, up) in the hand's axes (forward, right, up) once held
+void VR_PlaceWeapon( const model_t *model, const vec3_t origin, const vec3_t angles, vec3_t out_origin, vec3_t out_angles ); // the model's origin and angles (view convention) for a hand there
+void VR_GripEdit( const model_t *model, const vec3_t right_origin, const vec3_t right_angles, qboolean left_valid, const vec3_t left_origin, const vec3_t left_angles, float left_squeeze ); // vr_grip_edit, every frame before the weapon is placed
+qboolean VR_GripEditing( void ); // the left hand holds the gun to move it (vr_grip_edit)
+void VR_GripInfo( const model_t *model ); // for vr_info
 void VR_DrawHandMarkers( const qboolean valid[2], const vec3_t origin[2], const vec3_t angles[2] ); // placeholder hands, from VR_DrawTransparent
 void VR_ReloadInfo( void );        // for vr_info
 

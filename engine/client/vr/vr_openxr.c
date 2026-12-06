@@ -387,7 +387,6 @@ static CVAR_DEFINE_AUTO( vr_roomscale, "1", FCVAR_ARCHIVE, "walking in the real 
 static CVAR_DEFINE_AUTO( vr_renderscale, "1.0", FCVAR_ARCHIVE, "eye resolution relative to what the headset recommends, 0.5 to 2" );
 static CVAR_DEFINE_AUTO( vr_msaa, "4", FCVAR_ARCHIVE, "multisample anti-aliasing samples for the eyes, 0 = off" );
 static CVAR_DEFINE_AUTO( vr_handweapon, "1", FCVAR_ARCHIVE, "the weapon follows the right hand instead of the camera" );
-static CVAR_DEFINE_AUTO( vr_viewmodel_grip, "12 6 -9", FCVAR_ARCHIVE, "where the hand holds the weapon model, \"forward right up\" in model units from its origin" );
 static CVAR_DEFINE_AUTO( vr_debug_headmove, "0 0", 0, "developer: move the tracked head by \"forward left\" metres in the play space, to test room scale without a headset" );
 static CVAR_DEFINE_AUTO( vr_crouchheight, "1.2", FCVAR_ARCHIVE, "the player ducks when the real head is lower than this many metres (after vr_heightoffset); 0 = no physical crouching" );
 static CVAR_DEFINE_AUTO( vr_stairsmooth, "1", FCVAR_ARCHIVE, "smooth the view up and down stairs and steps instead of popping" );
@@ -2489,10 +2488,11 @@ aim.
 */
 static void VR_MeasureMuzzle( void )
 {
+	static int grip_version = -1;
 	cl_entity_t *view = &clgame.viewent;
-	float g[3] = { 0.0f, 0.0f, 0.0f };
 	vec3_t tip;
 	size_t i;
+	int version = VR_GripVersion( );
 
 	if( !view->model || view->model->type != mod_studio )
 	{
@@ -2500,21 +2500,17 @@ static void VR_MeasureMuzzle( void )
 		return;
 	}
 
-	if( view->model == vr.muzzle_model && !FBitSet( vr_viewmodel_grip.flags, FCVAR_CHANGED ))
+	if( view->model == vr.muzzle_model && version == grip_version )
 		return;
 
-	ClearBits( vr_viewmodel_grip.flags, FCVAR_CHANGED );
+	grip_version = version;
 	vr.muzzle_model = view->model;
 	VectorClear( vr.muzzle_local );
 
 	if( VR_WeaponTip( view->model, tip ))
 	{
-		// model space is forward, left, up; vr_viewmodel_grip is forward, right, up
-		if( !VR_IsVRWeaponModel( view->model ))
-			sscanf( vr_viewmodel_grip.string, "%f %f %f", &g[0], &g[1], &g[2] );
-		vr.muzzle_local[0] = tip[0] - g[0];
-		vr.muzzle_local[1] = -tip[1] - g[1];
-		vr.muzzle_local[2] = tip[2] - g[2];
+		// where the grip puts the tip in the hand (vr_grip.c)
+		VR_GripPoint( view->model, tip, vr.muzzle_local );
 		vr.muzzle_measured = true;
 		return;
 	}
@@ -3210,8 +3206,8 @@ VR_UpdateHands
 Both hands in the world for this frame, placed exactly like the eyes
 (player's feet + room gap + pose relative to the head, turned by the
 player's yaw): the grip pose gives the position, the aim pose the
-direction. Then the weapon model goes into the right hand: its origin is
-moved so that the point given by vr_viewmodel_grip lands in the hand.
+direction. Then the weapon model goes into the right hand, placed and
+turned by its grip (vr_grip.c) so the model's grip point lands in the hand.
 That replaces the client's camera-relative placement, view bob and sway
 included.
 */
@@ -3296,6 +3292,16 @@ static void VR_UpdateHands( const ref_viewpass_t *rvp, const vec3_t head )
 
 	VR_OffhandWeapon( );
 
+	// vr_grip_edit: the left grip moves the gun in the right hand
+	if( vr_handweapon.value && vr.hand_valid[VR_HAND_RIGHT] )
+	{
+		float trigger, squeeze;
+
+		VR_HandFingers( VR_HAND_LEFT, &trigger, &squeeze );
+		VR_GripEdit( clgame.viewent.model, vr.hand_origin[VR_HAND_RIGHT], vr.hand_angles[VR_HAND_RIGHT],
+			vr.hand_valid[VR_HAND_LEFT], vr.hand_tracked[VR_HAND_LEFT], vr.hand_angles[VR_HAND_LEFT], squeeze );
+	}
+
 	// a hand on a ladder is a fist
 	for( hand = 0; hand < 2; hand++ )
 	{
@@ -3306,22 +3312,13 @@ static void VR_UpdateHands( const ref_viewpass_t *rvp, const vec3_t head )
 	if( vr_handweapon.value && vr.hand_valid[VR_HAND_RIGHT] )
 	{
 		cl_entity_t *view = &clgame.viewent;
-		vec3_t f, r, u;
-		float g[3] = { 0.0f, 0.0f, 0.0f };
 
-		// our VR models have their origin where the hand grips them
-		if( !VR_IsVRWeaponModel( view->model ))
-			sscanf( vr_viewmodel_grip.string, "%f %f %f", &g[0], &g[1], &g[2] );
-		AngleVectors( vr.hand_angles[VR_HAND_RIGHT], f, r, u );
-
-		VectorCopy( vr.hand_origin[VR_HAND_RIGHT], view->origin );
-		VectorMA( view->origin, -g[0], f, view->origin );
-		VectorMA( view->origin, -g[1], r, view->origin );
-		VectorMA( view->origin, -g[2], u, view->origin );
+		// each of Half-Life's models has its own grip (vr_grip.c); our VR
+		// models have their origin where the hand grips them
+		VR_PlaceWeapon( view->model, vr.hand_origin[VR_HAND_RIGHT], vr.hand_angles[VR_HAND_RIGHT], view->origin, view->angles );
 
 		// models use the opposite pitch sign from view angles (the renderer's
 		// "stupid quake bug" flip, V_CalcGunAngle negates it the same way)
-		VectorCopy( vr.hand_angles[VR_HAND_RIGHT], view->angles );
 		view->angles[PITCH] = -view->angles[PITCH];
 
 		// the client (V_CalcGunAngle, V_CalcRefdef with cl_viewbob) also puts its
@@ -4977,6 +4974,7 @@ static void VR_Info_f( void )
 		VR_ReloadInfo( );
 		VR_ClimbInfo( );
 		VR_HandsInfo( );
+		VR_GripInfo( clgame.viewent.model );
 	}
 }
 
@@ -5046,7 +5044,6 @@ void VR_Init( void )
 	Cvar_RegisterVariable( &vr_renderscale );
 	Cvar_RegisterVariable( &vr_msaa );
 	Cvar_RegisterVariable( &vr_handweapon );
-	Cvar_RegisterVariable( &vr_viewmodel_grip );
 	Cvar_RegisterVariable( &vr_debug_headmove );
 	Cvar_RegisterVariable( &vr_crouchheight );
 	Cvar_RegisterVariable( &vr_stairsmooth );
@@ -5075,6 +5072,7 @@ void VR_Init( void )
 	VR_ReloadInit( );
 	VR_ClimbInit( );
 	VR_MenuInit( );
+	VR_GripInit( );
 	VR_NoticeInit( );
 	Cvar_RegisterVariable( &vr_weapon_length );
 	Cvar_RegisterVariable( &vr_loadfade );
