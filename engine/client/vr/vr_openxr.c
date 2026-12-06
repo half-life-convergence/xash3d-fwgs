@@ -410,15 +410,23 @@ static CVAR_DEFINE_AUTO( vr_recoil, "1", FCVAR_ARCHIVE, "how hard shots kick the
 // touch point relative to the player origin and what the hands can do, for
 // the game DLL in this process, like vr_aim_*. Only the values are used
 // (written every frame, no strings made), the strings stay "0".
-static CVAR_DEFINE_AUTO( vr_touchbuttons, "1", FCVAR_ARCHIVE, "press buttons by touching them with a finger or the gun, and turn wheels by gripping them with a free hand" );
+static CVAR_DEFINE_AUTO( vr_touchbuttons, "1", FCVAR_ARCHIVE, "press buttons by touching them with a finger or the gun, pull levers and turn wheels by gripping them with a free hand, and look into retinal scanners" );
 static CVAR_DEFINE_AUTO( vr_touch_lx, "0", 0, "internal: the left hand's touch point relative to the player origin (value only, set by the engine)" );
 static CVAR_DEFINE_AUTO( vr_touch_ly, "0", 0, "internal: see vr_touch_lx" );
 static CVAR_DEFINE_AUTO( vr_touch_lz, "0", 0, "internal: see vr_touch_lx" );
 static CVAR_DEFINE_AUTO( vr_touch_rx, "0", 0, "internal: the right hand's touch point (the fingertip, or the gun's muzzle) relative to the player origin (value only, set by the engine)" );
 static CVAR_DEFINE_AUTO( vr_touch_ry, "0", 0, "internal: see vr_touch_rx" );
 static CVAR_DEFINE_AUTO( vr_touch_rz, "0", 0, "internal: see vr_touch_rx" );
-static CVAR_DEFINE_AUTO( vr_touch_flags, "0", 0, "internal: 1/2 = the left/right touch point is valid, 4/8 = the left/right hand is free and grips, 16/32 = the left/right hand is free, 64 = the vr_melee_* point is valid (value only, set by the engine)" );
+static CVAR_DEFINE_AUTO( vr_touch_flags, "0", 0, "internal: 1/2 = the left/right touch point is valid, 4/8 = the left/right hand is free and grips, 16/32 = the left/right hand is free, 64 = the vr_melee_* point is valid, 128 = the vr_head_* values are valid (value only, set by the engine)" );
 static CVAR_DEFINE_AUTO( vr_touch_haptic, "0", 0, "internal: the game adds 1/2 for a buzz in the left/right hand when a touch pressed something, 4/8 for a soft pulse (a charger charging), 16/32 for a hard knock (a melee hit); taken and zeroed every frame (value only)" );
+// The head center relative to the player origin and where it looks, for
+// retinal scanners (hlsdk's CBasePlayer::VR_ScanRetina).
+static CVAR_DEFINE_AUTO( vr_head_x, "0", 0, "internal: the head center relative to the player origin (value only, set by the engine)" );
+static CVAR_DEFINE_AUTO( vr_head_y, "0", 0, "internal: see vr_head_x" );
+static CVAR_DEFINE_AUTO( vr_head_z, "0", 0, "internal: see vr_head_x" );
+static CVAR_DEFINE_AUTO( vr_head_fx, "0", 0, "internal: the head's forward, a unit vector (value only, set by the engine)" );
+static CVAR_DEFINE_AUTO( vr_head_fy, "0", 0, "internal: see vr_head_fx" );
+static CVAR_DEFINE_AUTO( vr_head_fz, "0", 0, "internal: see vr_head_fx" );
 // Physical melee (hlsdk's CCrowbar::VR_Melee): where the end of the held
 // weapon really is, from the controller rather than the drawn hand.
 static CVAR_DEFINE_AUTO( vr_melee, "1", FCVAR_ARCHIVE, "the crowbar hits what it's swung into; 0 = the trigger swings it as in the original game" );
@@ -3209,7 +3217,8 @@ health or HEV charger it rests on, and a free hand gripping can take
 hold of a wheel. Also plays the buzz the game asked for when a touch
 pressed something, the soft pulse of each charger tick and the knock of
 a melee hit. Also the end of the held weapon where the controller is,
-for physical melee (hlsdk's CCrowbar::VR_Melee), in vr_melee_*. Values
+for physical melee (hlsdk's CCrowbar::VR_Melee), in vr_melee_*, and the
+head center and forward, for retinal scanners, in vr_head_*. Values
 only: nothing is allocated.
 */
 #define VR_FINGER_REACH 3.5f // game units (~9 cm) from the grip to the index fingertip, pointing
@@ -3291,6 +3300,20 @@ static void VR_PublishTouch( qboolean gun, float body_yaw )
 	else
 	{
 		vr.melee_prev_valid = false;
+	}
+	// the head, for retinal scanners
+	if( vr_touchbuttons.value && cls.state == ca_active )
+	{
+		vec3_t f;
+
+		AngleVectors( vr.head_angles, f, NULL, NULL );
+		vr_head_x.value = vr.head_origin[0] - cl.simorg[0];
+		vr_head_y.value = vr.head_origin[1] - cl.simorg[1];
+		vr_head_z.value = vr.head_origin[2] - cl.simorg[2];
+		vr_head_fx.value = f[0];
+		vr_head_fy.value = f[1];
+		vr_head_fz.value = f[2];
+		flags |= 128;
 	}
 	vr_touch_flags.value = (float)flags;
 }
@@ -5206,6 +5229,12 @@ void VR_Init( void )
 	Cvar_RegisterVariable( &vr_touch_rz );
 	Cvar_RegisterVariable( &vr_touch_flags );
 	Cvar_RegisterVariable( &vr_touch_haptic );
+	Cvar_RegisterVariable( &vr_head_x );
+	Cvar_RegisterVariable( &vr_head_y );
+	Cvar_RegisterVariable( &vr_head_z );
+	Cvar_RegisterVariable( &vr_head_fx );
+	Cvar_RegisterVariable( &vr_head_fy );
+	Cvar_RegisterVariable( &vr_head_fz );
 	Cvar_RegisterVariable( &vr_melee );
 	Cvar_RegisterVariable( &vr_melee_speed );
 	Cvar_RegisterVariable( &vr_melee_x );
