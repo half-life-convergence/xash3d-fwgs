@@ -21,6 +21,7 @@ GNU General Public License for more details.
 #include "vr_local.h"
 #include "const.h" // IN_ buttons
 #include "pm_local.h" // PM_PlayerTraceExt
+#include "server.h" // SV_Move, svgame: vr_ladder_survey
 
 // Ladders climbed hand over hand, like Half-Life: Alyx. A ladder in Half-Life
 // is an invisible brush volume (func_ladder, CONTENTS_LADDER) without rungs,
@@ -96,9 +97,12 @@ static struct
 	float    hand_z; // the climbing hand's height in the world, last frame
 } vrc;
 
+static void VR_LadderSurvey_f( void );
+
 void VR_ClimbInit( void )
 {
 	Cvar_RegisterVariable( &vr_ladders );
+	Cmd_AddCommand( "vr_ladder_survey", VR_LadderSurvey_f, "developer check: lists the loaded map's ladders the climbing code finds no way off" );
 	vrc.hand = -1;
 }
 
@@ -732,6 +736,441 @@ void VR_ClimbPaused( usercmd_t *cmd )
 	vrc.prev_valid = false;
 	if( VR_Climbing( ))
 		SetBits( VR_CMD_FLAGS( cmd ), VR_CMDF_CLIMB );
+}
+
+/*
+vr_ladder_survey
+
+A developer check of every ladder in the loaded map: whether the climbing
+code finds a way off it above its bottom. For each side of a ladder's
+volume, it puts the player's box where the game would hang it (drawn
+into the ladder up to its far face across the thin side, VR_ClimbPress,
+or as far as the walls let it; beside it at the ends), takes the column
+the box can climb there, then from every height along it runs the
+searches the game runs: climbing over the top (VR_ClimbMantle's, once the
+head is high enough) and stepping off when letting go
+(VR_ClimbDismount's), each in eight directions, since the head can face
+any way. It tries the standing box first, then the ducked one (the game
+ducks into vents). A ladder with no way off is listed, to be looked at
+in the map. It traces on the server (every ladder, not only the ones the
+client has been sent), with monsters left out. One "VR survey:" line per
+ladder in the console and the log; it takes a moment, so it's for test
+runs only. vr_ladder_survey <entity number> [1 = ducked] also prints, for
+that ladder, where the box fits along each side, a cut through the map
+across it and what each top search found.
+*/
+#define VR_SURVEY_HEAD    64.0f // the head above the box bottom, standing
+#define VR_SURVEY_STEP    8.0f  // the heights tried along a column
+#define VR_SURVEY_GAP     1.0f  // beside a ladder's end, the box this far from it
+#define VR_SURVEY_ABOVE   24.0f // a landing this far above the column's floor is a way off, not the bottom
+#define VR_SURVEY_FLOOR   64.0f // the column's floor is looked for this far down
+#define VR_SURVEY_NEXT    16.0f // a ladder this close to another with a way off is left by grabbing that one
+
+static vec3_t vr_survey_mins = { -16.0f, -16.0f, -36.0f };
+static vec3_t vr_survey_maxs = { 16.0f, 16.0f, 36.0f };
+static float  vr_survey_h = 36.0f; // the box's half height: 36 standing, 18 ducked
+
+static const struct { float h; const char *name; } vr_survey_modes[] =
+{
+	{ 36.0f, "ok" },
+	{ 18.0f, "ok ducked" },
+};
+
+static vr_ledge_t VR_SurveyTrace( const vec3_t start, const vec3_t end )
+{
+	trace_t tr = SV_Move( start, vr_survey_mins, vr_survey_maxs, end, MOVE_NOMONSTERS, NULL, false );
+	vr_ledge_t out = { tr.startsolid || tr.allsolid, tr.fraction, tr.plane.normal[2] };
+
+	return out;
+}
+
+static void VR_SurveyHull( float h )
+{
+	vr_survey_h = h;
+	vr_survey_mins[2] = -h;
+	vr_survey_maxs[2] = h;
+}
+
+/*
+VR_SurveyFit
+
+Where the box hangs on one side of a ladder (axis, sign: the side's
+outward direction) with its bottom at b: across the ladder's thin side,
+drawn in up to the far face like VR_ClimbPress, or as far as it fits;
+at its ends, just beside it. False if it doesn't fit even beside it.
+*/
+static qboolean VR_SurveyFit( const vec3_t mins, const vec3_t maxs, int axis, int sign, float b, vec3_t p )
+{
+	int thin = ( maxs[0] - mins[0] <= maxs[1] - mins[1] ) ? 0 : 1;
+	float beside = sign > 0 ? maxs[axis] + 16.0f + VR_SURVEY_GAP : mins[axis] - 16.0f - VR_SURVEY_GAP;
+	float in = axis == thin ? maxs[axis] - mins[axis] + VR_SURVEY_GAP : 0.0f;
+
+	VectorAverage( mins, maxs, p );
+	p[2] = b + vr_survey_h;
+	for( float back = in; back >= 0.0f; back -= 1.0f )
+	{
+		p[axis] = beside - sign * back;
+		if( !VR_SurveyTrace( p, p ).startsolid )
+			return true;
+	}
+	p[axis] = beside;
+	return false;
+}
+
+typedef struct
+{
+	qboolean top; // over the top
+	float    top_z; // its landing's box bottom
+	int      sides; // heights with a step off above the floor
+	float    side_lo, side_hi; // their landings' box bottoms
+	float    floor; // the column's floor, box bottom
+	qboolean has_floor;
+	float    col_lo, col_hi; // the column, box bottoms
+} vr_survey_side_t;
+
+// 0: from p toward the ladder's middle; 1-8: the compass every 45 degrees
+static void VR_SurveyDir( const vec3_t p, const vec3_t center, int d, vec3_t dir )
+{
+	if( d == 0 )
+	{
+		dir[0] = center[0] - p[0];
+		dir[1] = center[1] - p[1];
+	}
+	else
+	{
+		dir[0] = cosf( DEG2RAD(( d - 1 ) * 45.0f ));
+		dir[1] = sinf( DEG2RAD(( d - 1 ) * 45.0f ));
+	}
+	dir[2] = 0.0f;
+	VectorNormalize( dir );
+}
+
+static qboolean VR_SurveySide( const vec3_t mins, const vec3_t maxs, int axis, int sign, vr_survey_side_t *out )
+{
+	vec3_t p, below, center, dir;
+	float best_lo = 0.0f, best_hi = -1.0f, run_lo = 0.0f, top, forward, b;
+	qboolean in_run = false;
+	vr_ledge_t tr;
+
+	memset( out, 0, sizeof( *out ));
+	VectorAverage( mins, maxs, center );
+
+	// the longest run of heights the box fits at on this side: the column climbed there
+	for( b = mins[2] - 16.0f; b <= maxs[2] + VR_SURVEY_STEP; b += VR_SURVEY_STEP )
+	{
+		qboolean free = b <= maxs[2] && VR_SurveyFit( mins, maxs, axis, sign, b, p );
+
+		if( free && !in_run )
+		{
+			run_lo = b;
+			in_run = true;
+		}
+		else if( !free && in_run )
+		{
+			if( b - VR_SURVEY_STEP - run_lo > best_hi - best_lo )
+			{
+				best_lo = run_lo;
+				best_hi = b - VR_SURVEY_STEP;
+			}
+			in_run = false;
+		}
+	}
+
+	if( best_hi - best_lo < 32.0f )
+		return false;
+
+	out->col_lo = best_lo;
+	out->col_hi = best_hi;
+
+	VR_SurveyFit( mins, maxs, axis, sign, best_lo, p );
+	VectorCopy( p, below );
+	below[2] -= VR_SURVEY_FLOOR;
+	tr = VR_SurveyTrace( p, below );
+	out->has_floor = tr.fraction < 1.0f && tr.normal_z >= 0.7f;
+	out->floor = best_lo - VR_SURVEY_FLOOR * tr.fraction;
+
+	for( b = best_lo; b <= best_hi; b += VR_SURVEY_STEP )
+	{
+		VR_SurveyFit( mins, maxs, axis, sign, b, p );
+
+		for( int d = 0; d < 9 && !out->top && b + VR_SURVEY_HEAD > maxs[2] + VR_MANTLE_HEAD; d++ )
+		{
+			// 0: toward the ladder's middle, VR_ClimbMantle's first try; then eight ways the head can face
+			VR_SurveyDir( p, center, d, dir );
+			if( VR_FindLanding( VR_SurveyTrace, p, -vr_survey_h, dir, 0.0f, Q_max( 0.0f, maxs[2] + VR_MANTLE_LIFT_MAX - b ),
+				VR_MANTLE_REACH, &top, &forward ))
+			{
+				out->top = true;
+				out->top_z = top;
+			}
+		}
+
+		for( int d = 1; d < 9; d++ )
+		{
+			VR_SurveyDir( p, center, d, dir );
+			if( VR_FindLanding( VR_SurveyTrace, p, -vr_survey_h, dir, -VR_DISMOUNT_BELOW, VR_DISMOUNT_ABOVE,
+				VR_DISMOUNT_REACH, &top, &forward ) && top > out->floor + VR_SURVEY_ABOVE )
+			{
+				if( !out->sides || top < out->side_lo )
+					out->side_lo = top;
+				if( !out->sides || top > out->side_hi )
+					out->side_hi = top;
+				out->sides++;
+				break; // one per height is enough
+			}
+		}
+	}
+
+	return true;
+}
+
+/*
+VR_SurveyExplain
+
+vr_ladder_survey <entity number>: for one ladder, per side, where the box
+fits along it, a cut through the map across that side, and why climbing
+over its top finds nothing: for each height the head clears the top
+from, and each lift VR_FindLanding tries there, each direction's free
+run forward (a) and where along it floor was found (f, or - for none).
+*/
+static void VR_SurveyExplain( const vec3_t mins, const vec3_t maxs )
+{
+	vec3_t center, p, up, ahead, q, below, dir;
+	vr_survey_side_t side;
+	char text[256];
+	int n;
+
+	VectorAverage( mins, maxs, center );
+
+	for( int k = 0; k < 4; k++ )
+	{
+		int axis = k / 2, sign = ( k & 1 ) ? -1 : 1;
+
+		// where the box fits along this side, from the ladder's bottom: . fits, # doesn't
+		n = 0;
+		for( float b = mins[2] - 16.0f; b <= maxs[2] + 32.0f && n < sizeof( text ) - 1; b += VR_SURVEY_STEP )
+			text[n++] = VR_SurveyFit( mins, maxs, axis, sign, b, p ) ? '.' : '#';
+		text[n] = 0;
+		Con_Printf( "side %d: fits from %.0f: %s\n", k, mins[2] - 16.0f, text );
+
+		if( !VR_SurveySide( mins, maxs, axis, sign, &side ))
+			continue;
+		Con_Printf( "  column %.0f..%.0f\n", side.col_lo, side.col_hi );
+
+		// the map cut through the ladder across this side, from where the column
+		// ends to above the top, 4 units a letter: # solid, L the ladder, . open
+		for( float z = Q_max( maxs[2], side.col_hi + 72.0f ) + 64.0f; z >= side.col_hi - 24.0f; z -= 4.0f )
+		{
+			vec3_t c;
+
+			VectorCopy( center, c );
+			c[2] = z;
+			n = 0;
+			for( float u = mins[axis] - 96.0f; u <= maxs[axis] + 96.0f && n < 79; u += 4.0f )
+			{
+				c[axis] = u;
+				text[n++] = SV_PointContents( c ) == CONTENTS_SOLID ? '#'
+					: ( u >= mins[axis] && u <= maxs[axis] && z >= mins[2] && z <= maxs[2] ) ? 'L' : '.';
+			}
+			text[n] = 0;
+			Con_Printf( "  %6.0f %s\n", z, text );
+		}
+
+		for( float b = Q_max( side.col_lo, maxs[2] + VR_MANTLE_HEAD - VR_SURVEY_HEAD ); b <= side.col_hi; b += VR_SURVEY_STEP )
+		{
+			VR_SurveyFit( mins, maxs, axis, sign, b, p );
+			for( float lift = 0.0f; lift <= Q_max( 0.0f, maxs[2] + VR_MANTLE_LIFT_MAX - b ); lift += VR_MANTLE_LIFT_STEP )
+			{
+				vr_ledge_t tr;
+
+				VectorCopy( p, up );
+				up[2] += lift;
+				tr = VR_SurveyTrace( p, up );
+				if( tr.startsolid || tr.fraction < 1.0f )
+				{
+					Con_Printf( "  bottom %.0f lift %.0f: ceiling\n", b, lift );
+					break;
+				}
+
+				n = Q_snprintf( text, sizeof( text ), "  bottom %.0f lift %.0f:", b, lift );
+				for( int d = 0; d < 9; d++ )
+				{
+					float avail, f = -1.0f;
+
+					VR_SurveyDir( p, center, d, dir );
+					VectorMA( up, VR_MANTLE_REACH, dir, ahead );
+					tr = VR_SurveyTrace( up, ahead );
+					avail = tr.startsolid ? 0.0f : tr.fraction * VR_MANTLE_REACH;
+					for( float dd = VR_MANTLE_LIFT_STEP; f < 0.0f && dd <= avail; dd += VR_MANTLE_LIFT_STEP )
+					{
+						VectorMA( up, dd, dir, q );
+						VectorCopy( q, below );
+						below[2] -= VR_LANDING_DROP;
+						tr = VR_SurveyTrace( q, below );
+						if( !tr.startsolid && tr.fraction < 1.0f && tr.normal_z >= 0.7f )
+							f = dd;
+					}
+					if( f < 0.0f )
+						n += Q_snprintf( text + n, sizeof( text ) - n, " %d:a%.0f f-", d, avail );
+					else n += Q_snprintf( text + n, sizeof( text ) - n, " %d:a%.0f f%.0f", d, avail, f );
+				}
+				Con_Printf( "%s\n", text );
+			}
+		}
+	}
+}
+
+typedef struct
+{
+	int      num;
+	qboolean ok;
+	vec3_t   mins, maxs;
+} vr_survey_ladder_t;
+
+static void VR_LadderSurvey_f( void )
+{
+	static const char *sides[4] = { "+x", "-x", "+y", "-y" };
+	static vr_survey_ladder_t list[512];
+	static struct { char line[1024]; int num; qboolean any_side; } fail[64];
+	int ladders = 0, flagged = 0, counts[ARRAYSIZE( vr_survey_modes ) + 1] = { 0 }, nlist = 0, nfail = 0;
+	int only = Cmd_Argc( ) > 1 ? Q_atoi( Cmd_Argv( 1 )) : 0, explain = Cmd_Argc( ) > 2 ? Q_atoi( Cmd_Argv( 2 )) : 0;
+
+	if( !SV_Active( ) || !svgame.edicts )
+	{
+		Con_Printf( "vr_ladder_survey: no map is running\n" );
+		return;
+	}
+
+	for( int i = 1; i < svgame.numEntities; i++ )
+	{
+		edict_t *ent = SV_EdictNum( i );
+		vec3_t mins, maxs;
+		qboolean any_side = false, ok = false;
+		vr_survey_side_t s[4];
+		char line[1024];
+		int len = 0, m;
+
+		if( !ent || ent->free || ent->v.solid != SOLID_NOT || ent->v.skin != CONTENTS_LADDER || ent->v.modelindex <= 0
+			|| ( only && i != only ))
+			continue;
+
+		VectorAdd( ent->v.origin, ent->v.mins, mins );
+		VectorAdd( ent->v.origin, ent->v.maxs, maxs );
+		ladders++;
+
+		// the plainest way that works; the line for it, or for the standing box if none does
+		for( m = 0; m < ARRAYSIZE( vr_survey_modes ) && !ok; m++ )
+		{
+			qboolean rewritten = false;
+
+			VR_SurveyHull( vr_survey_modes[m].h );
+			if( m == 0 )
+				len = Q_snprintf( line, sizeof( line ), "VR survey: %s ladder %d (%.0f %.0f %.0f)-(%.0f %.0f %.0f):",
+					sv.name, i, mins[0], mins[1], mins[2], maxs[0], maxs[1], maxs[2] );
+
+			for( int k = 0; k < 4; k++ )
+			{
+				if( !VR_SurveySide( mins, maxs, k / 2, ( k & 1 ) ? -1 : 1, &s[k] ))
+					continue;
+
+				any_side = true;
+				if( s[k].top || s[k].sides )
+					ok = true;
+				else if( m > 0 )
+					continue; // past the standing box, only the sides that work are listed
+
+				if( m > 0 && !rewritten )
+				{
+					len = Q_snprintf( line, sizeof( line ), "VR survey: %s ladder %d (%.0f %.0f %.0f)-(%.0f %.0f %.0f):",
+						sv.name, i, mins[0], mins[1], mins[2], maxs[0], maxs[1], maxs[2] );
+					rewritten = true;
+				}
+				if( len >= sizeof( line ) - 160 )
+					continue;
+
+				len += Q_snprintf( line + len, sizeof( line ) - len, " [%s climb %.0f..%.0f floor %s%.0f", sides[k],
+					s[k].col_lo, s[k].col_hi, s[k].has_floor ? "" : "none ", s[k].floor );
+				if( s[k].top )
+					len += Q_snprintf( line + len, sizeof( line ) - len, " top->%.0f", s[k].top_z );
+				if( s[k].sides )
+					len += Q_snprintf( line + len, sizeof( line ) - len, " off x%d->%.0f..%.0f", s[k].sides, s[k].side_lo, s[k].side_hi );
+				len += Q_snprintf( line + len, sizeof( line ) - len, "]" );
+			}
+		}
+
+		if( nlist < ARRAYSIZE( list ))
+		{
+			list[nlist].num = i;
+			list[nlist].ok = ok;
+			VectorCopy( mins, list[nlist].mins );
+			VectorCopy( maxs, list[nlist].maxs );
+			nlist++;
+		}
+
+		if( ok )
+		{
+			counts[m - 1]++;
+			Con_Printf( "%s %s\n", line, vr_survey_modes[m - 1].name );
+		}
+		else if( nfail < ARRAYSIZE( fail ))
+		{
+			// held back: it may lead onto another ladder
+			Q_strncpy( fail[nfail].line, line, sizeof( fail[nfail].line ));
+			fail[nfail].num = i;
+			fail[nfail].any_side = any_side;
+			nfail++;
+		}
+		else
+		{
+			flagged++;
+			Con_Printf( "%s %s\n", line, any_side ? "NO WAY OFF" : "NO SIDE FITS" );
+		}
+
+		if( only )
+		{
+			VR_SurveyHull( vr_survey_modes[bound( 0, explain, ARRAYSIZE( vr_survey_modes ) - 1 )].h );
+			VR_SurveyExplain( mins, maxs );
+		}
+	}
+	VR_SurveyHull( 36.0f );
+
+	// a ladder with no way off of its own that runs into one with a way off
+	// (stacked, or side by side) is left by grabbing that one
+	for( int f = 0; f < nfail; f++ )
+	{
+		const vr_survey_ladder_t *a = NULL;
+		int onto = 0;
+
+		for( int j = 0; j < nlist; j++ )
+			if( list[j].num == fail[f].num )
+				a = &list[j];
+
+		for( int j = 0; a && j < nlist && !onto; j++ )
+		{
+			vec3_t d;
+
+			if( !list[j].ok || list[j].num == a->num )
+				continue;
+			for( int c = 0; c < 3; c++ )
+				d[c] = Q_max( 0.0f, Q_max( list[j].mins[c] - a->maxs[c], a->mins[c] - list[j].maxs[c] ));
+			if( VectorLength( d ) <= VR_SURVEY_NEXT )
+				onto = list[j].num;
+		}
+
+		if( onto )
+		{
+			counts[ARRAYSIZE( vr_survey_modes )]++;
+			Con_Printf( "%s ok onto ladder %d\n", fail[f].line, onto );
+		}
+		else
+		{
+			flagged++;
+			Con_Printf( "%s %s\n", fail[f].line, fail[f].any_side ? "NO WAY OFF" : "NO SIDE FITS" );
+		}
+	}
+
+	Con_Printf( "VR survey: %s done: %d ladders, %d with no way off (%d standing, %d ducked, %d onto another ladder)\n",
+		sv.name, ladders, flagged, counts[0], counts[1], counts[2] );
 }
 
 void VR_ClimbInfo( void )
