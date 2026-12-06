@@ -44,6 +44,8 @@ const char *VR_ResultString( XrResult result );
 qboolean VR_HasFrameController( void ); // the runtime has the Steam Frame controller profile (XR_VALVE_frame_controller_interaction), enabled
 float VR_HeadYaw( void ); // degrees, where the head faces in the play space, game convention
 qboolean VR_HandYaw( int hand, float *yaw ); // degrees, where a hand points in the play space; false if not tracked
+float VR_HeadPitch( void ); // degrees above level the head looks
+qboolean VR_HandPitch( int hand, float *pitch ); // degrees above level a hand points; false if not tracked
 qboolean VR_PhysicalCrouch( void ); // the real head is below vr_crouchheight
 qboolean VR_HeadlampZone( void ); // the left controller is beside the left temple, where the trigger switches the flashlight
 qboolean VR_RightHandAim( vec3_t origin, vec3_t angles ); // the weapon hand in the world (grip position, aim angles in view convention), false if not tracked or vr_handweapon 0

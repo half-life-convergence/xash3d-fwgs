@@ -1041,7 +1041,8 @@ static int VR_CrouchButtons( int cmdbuttons )
 	if( VR_PhysicalCrouch( ))
 		SetBits( buttons, IN_DUCK );
 
-	if( vr_autocrouch.value && cls.state == ca_active )
+	// swimming, jump rises (PM_Jump): no crouch jump in water
+	if( vr_autocrouch.value && cls.state == ca_active && cl.local.waterlevel < 2 )
 	{
 		if( FBitSet( buttons | cmdbuttons, IN_JUMP ) && onground && !vri.jump_ducking )
 		{
@@ -1069,6 +1070,7 @@ static int VR_CrouchButtons( int cmdbuttons )
 void VR_CreateMove( usercmd_t *cmd )
 {
 	float mx, my, h, dx, dy, fwd, side, yaw;
+	qboolean swim;
 
 	if( !vri.initialized || !VR_Active( ))
 		return;
@@ -1160,15 +1162,36 @@ void VR_CreateMove( usercmd_t *cmd )
 			Con_Reportf( "VR: running off (stopped)\n" );
 	}
 
+	// swimming (and not on a ladder): pm_shared takes forward and side as
+	// level moves and upmove as straight up (VR_CMDF_LEVELSWIM), so the stick
+	// swims where the head looks, up and down included, not where the gun points
+	swim = cl.local.waterlevel >= 2 && !VR_Climbing( );
+	SetBits( VR_CMD_FLAGS( cmd ), VR_CMDF_LEVELSWIM );
+
 	if( mx != 0.0f || my != 0.0f )
 	{
+		float pitch = 0.0f, ahead = my, up = 0.0f;
+
 		// head forward = (cos h, sin h), head right = (sin h, -cos h) in the
 		// play space, which is the player's frame (X forward, Y left)
-		if( !vr_movedir.value || !VR_HandYaw( VR_HAND_LEFT, &yaw ))
+		if( !vr_movedir.value || !VR_HandYaw( VR_HAND_LEFT, &yaw ) || !VR_HandPitch( VR_HAND_LEFT, &pitch ))
+		{
 			yaw = VR_HeadYaw( ); // and when the left hand isn't tracked
+			pitch = VR_HeadPitch( );
+		}
+
+		// in water the stick's forward tilts with the look: part of it goes up
+		if( swim )
+		{
+			float p = DEG2RAD( pitch );
+
+			ahead = my * cosf( p );
+			up = my * sinf( p );
+		}
+
 		h = DEG2RAD( yaw );
-		dx = my * cosf( h ) + mx * sinf( h );
-		dy = my * sinf( h ) - mx * cosf( h );
+		dx = ahead * cosf( h ) + mx * sinf( h );
+		dy = ahead * sinf( h ) - mx * cosf( h );
 
 		if( vr_movespeed.value > 0.0f )
 		{
@@ -1188,6 +1211,7 @@ void VR_CreateMove( usercmd_t *cmd )
 
 		cmd->forwardmove += dx * fwd;
 		cmd->sidemove += -dy * side; // sidemove is positive to the right
+		cmd->upmove += up * fwd;
 	}
 
 	// on a ladder: the climb, and the stick pushed forward climbs instead of walking

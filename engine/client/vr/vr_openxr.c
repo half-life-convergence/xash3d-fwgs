@@ -245,6 +245,7 @@ static struct
 	qboolean head_prev_valid;
 	float    fade; // head-in-wall fade, 0..1
 	float    head_yaw; // degrees, where the head faces in the play space, for head-relative stick movement
+	float    head_pitch; // degrees above level, for swimming where the head looks
 	float    feet_z; // the box bottom with stairs smoothed, see VR_UpdateStairs
 	float    air_tuck; // ducking in the air lifted the box bottom by this, the view stays put
 	int      prev_hull; // last frame's cl.local.usehull, -1 = none
@@ -262,6 +263,7 @@ static struct
 	qboolean hand_valid[2];
 	vec3_t   hand_tracked[2];
 	float    hand_play_yaw[2]; // where the aim points in the play space, degrees, for vr_movedir
+	float    hand_pitch[2]; // degrees above level the aim points, for swimming with vr_movedir 1
 	qboolean hand_prev_valid[2]; // hand_origin holds last frame's drawn hand
 	qboolean hand_separated[2]; // held back by a wall, easing back to the tracked hand
 	qboolean hand_blocked[2]; // touching a wall this frame
@@ -3346,6 +3348,7 @@ static void VR_UpdateHands( const ref_viewpass_t *rvp, const vec3_t head )
 		VR_EyeView( rvp, &grip, head, vr.hand_tracked[hand], dummy );
 		VR_EyeView( rvp, &aim, head, dummy, vr.hand_angles[hand] );
 		vr.hand_play_yaw[hand] = vr.hand_angles[hand][YAW] - rvp->viewangles[YAW];
+		vr.hand_pitch[hand] = -vr.hand_angles[hand][PITCH]; // view angles look down with positive pitch
 		vr.hand_valid[hand] = true;
 
 		if( hand == VR_HAND_LEFT && vr.hand_valid[VR_HAND_RIGHT] && VR_DebugHands( NULL, NULL ) && vr_debug_offhand.string[0] )
@@ -3646,6 +3649,7 @@ static int VR_RenderEyesTimed( const ref_viewpass_t *rvp )
 		VR_VectorToGame( &axis, fwd );
 		if( fwd[0] != 0.0f || fwd[1] != 0.0f )
 			vr.head_yaw = RAD2DEG( atan2f( fwd[1], fwd[0] ));
+		vr.head_pitch = RAD2DEG( atan2f( fwd[2], sqrtf( fwd[0] * fwd[0] + fwd[1] * fwd[1] )));
 	}
 	{
 		// the head center: the sound listener sits here, and hands keep out of it;
@@ -5099,12 +5103,26 @@ float VR_HeadYaw( void )
 	return vr.head_yaw;
 }
 
+float VR_HeadPitch( void )
+{
+	return vr.head_pitch;
+}
+
 qboolean VR_HandYaw( int hand, float *yaw )
 {
 	if( !vr.running || hand < 0 || hand > 1 || !vr.hand_valid[hand] )
 		return false;
 
 	*yaw = vr.hand_play_yaw[hand];
+	return true;
+}
+
+qboolean VR_HandPitch( int hand, float *pitch )
+{
+	if( !vr.running || hand < 0 || hand > 1 || !vr.hand_valid[hand] )
+		return false;
+
+	*pitch = vr.hand_pitch[hand];
 	return true;
 }
 
