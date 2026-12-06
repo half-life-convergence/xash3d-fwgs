@@ -1367,9 +1367,16 @@ VR_UpdateDuckView
 Once per rendered frame, after the head is located. A ducked player is
 only 36 units tall (~0.9 m), less than a real crouching head, so in a
 vent the head would poke into the ceiling and the view would fade.
-While ducked the view is lowered, smoothly, until the eyes are no higher
-than the game's own ducked eye height; standing up raises it again. A
-player who crouches really low isn't lowered any further.
+While ducked by a button (the stick flick, the crouch toggle, a held
+crouch) the view is lowered, smoothly, until the eyes are no higher than
+the game's own ducked eye height; standing up raises it again. A player
+who crouches really low isn't lowered any further.
+
+A real crouch (VR_PhysicalCrouch) ducks the box but never moves the view:
+the eyes stay where the real head is, so crouching feels like crouching.
+The same goes for staying ducked under something low after standing up
+for real. Where the ceiling is lower than the real head (a vent),
+VR_UpdateCeiling lowers the view just enough to keep the head under it.
 */
 static void VR_UpdateDuckView( float head_height )
 {
@@ -1378,7 +1385,7 @@ static void VR_UpdateDuckView( float head_height )
 	vr.head_height = head_height;
 
 	// not in the air: auto-crouch ducks every jump, and a jump shouldn't dip the view
-	if( cls.state == ca_active && cl.local.usehull == 1 && cl.local.onground != -1 )
+	if( cls.state == ca_active && cl.local.usehull == 1 && cl.local.onground != -1 && VR_CrouchAsked( ))
 		target = Q_max( 0.0f, head_height - VR_DUCK_EYE );
 
 	vr.duck_lower += ( target - vr.duck_lower ) * ( 1.0f - expf( -(float)host.realframetime * VR_DUCK_RATE ));
@@ -1422,7 +1429,7 @@ static void VR_Calibrate_f( void )
 }
 
 // where the STAGE floor is: the bottom of the collision box, with steps
-// smoothed, lowered while ducked so the head fits the ducked box, and
+// smoothed, lowered while ducked by a button so the head fits the ducked box, and
 // lowered to keep the head under a ceiling
 static void VR_PlayerFeet( vec3_t out )
 {

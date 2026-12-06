@@ -47,6 +47,7 @@ qboolean VR_HandYaw( int hand, float *yaw ); // degrees, where a hand points in 
 float VR_HeadPitch( void ); // degrees above level the head looks
 qboolean VR_HandPitch( int hand, float *pitch ); // degrees above level a hand points; false if not tracked
 qboolean VR_PhysicalCrouch( void ); // the real head is below vr_crouchheight
+qboolean VR_CrouchAsked( void ); // the last command ducked for a button (crouch toggle, held crouch, keyboard), not only for a real crouch
 qboolean VR_HeadlampZone( void ); // the left controller is beside the left temple, where the trigger switches the flashlight
 qboolean VR_RightHandAim( vec3_t origin, vec3_t angles ); // the weapon hand in the world (grip position, aim angles in view convention), false if not tracked or vr_handweapon 0
 qboolean VR_HandAimPose( int hand, XrPosef *out ); // a hand's aim pose in the play space at this frame's display time, false if not tracked

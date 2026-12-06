@@ -249,6 +249,7 @@ static struct
 	qboolean     crouch_was_down;
 	qboolean     reload_was_down; // the reload button, for the magazine eject
 	qboolean     crouch_latched; // vr_crouchtoggle: ducked by the button
+	qboolean     crouch_asked; // the last command ducked for a button (latched, held or keyboard), not only for a real crouch
 	qboolean     crouch_debug_press; // vr_debug_crouchpress
 	qboolean     reload_debug_press; // vr_debug_reloadpress
 	qboolean     run_debug_press; // vr_debug_runpress
@@ -981,7 +982,8 @@ VR_CrouchButtons
 The held buttons, with ducking worked out: with vr_crouchtoggle the
 crouch button toggles a latched duck instead of holding it, so long vent
 crawls don't need a button held down. Crouching for real (VR_PhysicalCrouch)
-ducks too; either one keeps the player ducked. Player movement only
+ducks too, but only the box: the view stays where the real head is
+(VR_CrouchAsked, VR_UpdateDuckView). Either one keeps the player ducked. Player movement only
 stands up when there's room, so letting go in a vent stays ducked until
 the player is out.
 
@@ -990,6 +992,11 @@ from the moment the player leaves the ground until he lands, like a
 crouch jump. Ducking in the air is instant in player movement, and the
 view doesn't move when the legs tuck up (see VR_UpdateStairs).
 */
+qboolean VR_CrouchAsked( void )
+{
+	return vri.crouch_asked;
+}
+
 static int VR_CrouchButtons( int cmdbuttons )
 {
 	int buttons = vri.buttons;
@@ -1037,6 +1044,10 @@ static int VR_CrouchButtons( int cmdbuttons )
 		SetBits( buttons, IN_DUCK );
 
 	vri.crouch_was_down = down;
+
+	// a duck from a button lowers the view to the game's ducked eyes; a real
+	// crouch only ducks the box, the view stays at the real head (VR_UpdateDuckView)
+	vri.crouch_asked = cls.state == ca_active && FBitSet( buttons | cmdbuttons, IN_DUCK );
 
 	if( VR_PhysicalCrouch( ))
 		SetBits( buttons, IN_DUCK );
