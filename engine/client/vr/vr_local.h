@@ -110,7 +110,6 @@ void VR_MenuDrawNotice( int vw, int vh, const char *text, int letters, float alp
 #define VR_MAX_WEAPON_BOXES 16
 #define VR_MAX_GRAB_POINTS  4
 #define VR_POSE_FIST        -2 // grab point pose missing from hands.mdl: closed "hand"
-#define VR_POSE_POINT       -3 // a fingertip on a button: "hand" closed, index finger out
 
 typedef struct
 {
@@ -176,6 +175,7 @@ void VR_GripEdit( const model_t *model, const vec3_t right_origin, const vec3_t 
 qboolean VR_GripEditing( void ); // the left hand holds the gun to move it (vr_grip_edit)
 void VR_GripInfo( const model_t *model ); // for vr_info
 void VR_DrawHandMarkers( const qboolean valid[2], const vec3_t origin[2], const vec3_t angles[2] ); // placeholder hands, from VR_DrawTransparent
+void VR_SetHandPoint( int hand, float weight ); // a free hand near a button points its finger this much (0..1)
 void VR_ReloadInfo( void );        // for vr_info
 
 // vr_climb.c: ladders climbed hand over hand

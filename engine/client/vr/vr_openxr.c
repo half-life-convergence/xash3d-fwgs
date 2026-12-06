@@ -279,7 +279,7 @@ static struct
 
 	// grip points, see VR_SnapHands
 	float    snap_blend[2]; // 0 = the hand where it'd be, 1 = on the grip point
-	int      snap_kind[2]; // what it's on: 1 press point, 4 handle
+	float    point_weight[2]; // how much a free hand near a button points its finger
 	qboolean hand_snapped[2]; // hand_origin and hand_angles were moved this frame...
 	vec3_t   hand_unsnapped[2]; // ... from here, put back before next frame's collision
 	vec3_t   hand_unsnapped_angles[2]; // ... and turned from the controller's angles
@@ -431,14 +431,22 @@ static CVAR_DEFINE_AUTO( vr_reach_lz, "0", 0, "internal: see vr_reach_lx" );
 static CVAR_DEFINE_AUTO( vr_reach_rx, "0", 0, "internal: the right touch point where the controller is (valid with vr_touch_flags 2), see vr_reach_lx" );
 static CVAR_DEFINE_AUTO( vr_reach_ry, "0", 0, "internal: see vr_reach_lx" );
 static CVAR_DEFINE_AUTO( vr_reach_rz, "0", 0, "internal: see vr_reach_lx" );
-static CVAR_DEFINE_AUTO( vr_touch_flags, "0", 0, "internal: 1/2 = the left/right touch point is valid, 4/8 = the left/right hand is free and grips, 16/32 = the left/right hand is free, 64 = the vr_melee_* point is valid, 128 = the vr_head_* values are valid (value only, set by the engine)" );
+static CVAR_DEFINE_AUTO( vr_reach_lpitch, "0", 0, "internal: the left controller's aim angles, for small wheels turned by the wrist (value only, set by the engine, valid with vr_touch_flags 256)" );
+static CVAR_DEFINE_AUTO( vr_reach_lyaw, "0", 0, "internal: see vr_reach_lpitch" );
+static CVAR_DEFINE_AUTO( vr_reach_lroll, "0", 0, "internal: see vr_reach_lpitch" );
+static CVAR_DEFINE_AUTO( vr_reach_rpitch, "0", 0, "internal: the right controller's aim angles, see vr_reach_lpitch" );
+static CVAR_DEFINE_AUTO( vr_reach_ryaw, "0", 0, "internal: see vr_reach_lpitch" );
+static CVAR_DEFINE_AUTO( vr_reach_rroll, "0", 0, "internal: see vr_reach_lpitch" );
+static CVAR_DEFINE_AUTO( vr_touch_flags, "0", 0, "internal: 1/2 = the left/right touch point is valid, 4/8 = the left/right hand is free and grips, 16/32 = the left/right hand is free, 64 = the vr_melee_* point is valid, 128 = the vr_head_* values are valid, 256 = the vr_reach_*pitch/yaw/roll values are valid (value only, set by the engine)" );
 static CVAR_DEFINE_AUTO( vr_touch_haptic, "0", 0, "internal: the game adds 1/2 for a buzz in the left/right hand when a touch pressed something, 4/8 for a soft pulse (a charger charging), 16/32 for a hard knock (a melee hit); taken and zeroed every frame (value only)" );
-// Grip points (hlsdk's VR_PublishSnaps): where the game wants each free
-// hand drawn and how it's turned, on a button's press point or a held
-// lever's handle: the grip relative to the player origin, the hand's
-// forward and up. Written by the game every server frame, values only.
-static CVAR_DEFINE_AUTO( vr_touchsnap, "1", FCVAR_ARCHIVE, "free hands snap onto the press points of buttons and chargers and the handles of levers and wheels, held there in a set pose until the controller moves away" );
-static CVAR_DEFINE_AUTO( vr_snap_flags, "0", 0, "internal: 1/2 = the left/right hand is on a press point (pointing), 4/8 = it holds a lever or wheel (a fist); the hand goes to vr_snap_l*/r* (grip), facing vr_snap_*f* with up vr_snap_*u* (value only, set by the game)" );
+// Grip points (hlsdk's VR_PublishSnaps): a hand holding a lever or wheel is
+// drawn on it, and how it's turned: the grip relative to the player
+// origin, the hand's forward and up. A free hand near a button points its
+// finger by a weight. Written by the game every server frame, values only.
+static CVAR_DEFINE_AUTO( vr_touchsnap, "1", FCVAR_ARCHIVE, "a hand holding a lever or wheel is drawn on its handle in a set pose, and a free hand near a button points its finger" );
+static CVAR_DEFINE_AUTO( vr_snap_flags, "0", 0, "internal: 4/8 = the left/right hand holds a lever or wheel: it goes to vr_snap_l*/r* (grip), facing vr_snap_*f* with up vr_snap_*u*; 1/2 = the left/right hand is near a button and points its finger by vr_snap_lw/rw (value only, set by the game)" );
+static CVAR_DEFINE_AUTO( vr_snap_lw, "0", 0, "internal: see vr_snap_flags" );
+static CVAR_DEFINE_AUTO( vr_snap_rw, "0", 0, "internal: see vr_snap_flags" );
 static CVAR_DEFINE_AUTO( vr_snap_lx, "0", 0, "internal: see vr_snap_flags" );
 static CVAR_DEFINE_AUTO( vr_snap_ly, "0", 0, "internal: see vr_snap_flags" );
 static CVAR_DEFINE_AUTO( vr_snap_lz, "0", 0, "internal: see vr_snap_flags" );
@@ -3330,6 +3338,7 @@ static void VR_PublishTouch( qboolean gun, float body_yaw )
 {
 	static convar_t *const points[2][3] = { { &vr_touch_lx, &vr_touch_ly, &vr_touch_lz }, { &vr_touch_rx, &vr_touch_ry, &vr_touch_rz } };
 	static convar_t *const reach[2][3] = { { &vr_reach_lx, &vr_reach_ly, &vr_reach_lz }, { &vr_reach_rx, &vr_reach_ry, &vr_reach_rz } };
+	static convar_t *const reach_angles[2][3] = { { &vr_reach_lpitch, &vr_reach_lyaw, &vr_reach_lroll }, { &vr_reach_rpitch, &vr_reach_ryaw, &vr_reach_rroll } };
 	int flags = 0, haptic = (int)vr_touch_haptic.value;
 
 	vr_touch_haptic.value = 0.0f;
@@ -3383,6 +3392,16 @@ static void VR_PublishTouch( qboolean gun, float body_yaw )
 		reach[hand][0]->value = p[0] - cl.simorg[0];
 		reach[hand][1]->value = p[1] - cl.simorg[1];
 		reach[hand][2]->value = p[2] - cl.simorg[2];
+
+		// the controller's own rotation, for small wheels turned by the wrist
+		{
+			const float *a = vr.hand_snapped[hand] ? vr.hand_unsnapped_angles[hand] : vr.hand_angles[hand];
+
+			reach_angles[hand][0]->value = a[PITCH];
+			reach_angles[hand][1]->value = a[YAW];
+			reach_angles[hand][2]->value = a[ROLL];
+			flags |= 256;
+		}
 
 		VR_HandFingers( hand, &trigger, &squeeze );
 		if( free )
@@ -3440,16 +3459,17 @@ static void VR_PublishTouch( qboolean gun, float body_yaw )
 /*
 VR_SnapHands
 
-Grip points: the game (hlsdk's VR_PublishSnaps, which decides when a hand
-takes one and when the controller has gone far enough away to let go)
-says where a free hand goes and how it's turned, in the vr_snap_* values.
-On a button's press point the hand points into it; on a lever or wheel it
-holds the bar in a fist. Taking one, the hand moves and turns onto it over
-VR_SNAP_IN seconds; from then on the controller's position and rotation
-are ignored and only the pose shows. Let go, it's back at the controller
-at once. Runs after everything else has placed the hands, and
-VR_CollideHand puts the unsnapped position back next frame, so the wall
-checks and their easing never see the snap.
+Grip points, like Half-Life: Alyx's: only what the hand holds takes it off
+the controller. The game (hlsdk's VR_PublishSnaps, which decides when a hand
+takes hold and when the controller has gone far enough away to let go) says
+where a hand holding a lever or wheel goes and how it's turned, in the
+vr_snap_* values: it moves and turns onto the handle over VR_SNAP_IN
+seconds, then ignores the controller's position and rotation, a fist on
+the bar. Let go, it's back at the controller at once. A free hand near a
+button keeps following the controller and only points its finger, by the
+weight the game sends (Alyx's prop_handpose). Runs after everything else
+has placed the hands, and VR_CollideHand puts the unsnapped position back
+next frame, so the wall checks and their easing never see the snap.
 */
 #define VR_SNAP_IN 0.1f
 
@@ -3458,15 +3478,20 @@ static void VR_SnapHands( qboolean gun )
 	static convar_t *const snap[2][9] = {
 		{ &vr_snap_lx, &vr_snap_ly, &vr_snap_lz, &vr_snap_lfx, &vr_snap_lfy, &vr_snap_lfz, &vr_snap_lux, &vr_snap_luy, &vr_snap_luz },
 		{ &vr_snap_rx, &vr_snap_ry, &vr_snap_rz, &vr_snap_rfx, &vr_snap_rfy, &vr_snap_rfz, &vr_snap_rux, &vr_snap_ruy, &vr_snap_ruz } };
+	static convar_t *const point[2] = { &vr_snap_lw, &vr_snap_rw };
 	int flags = (int)vr_snap_flags.value;
 
 	for( int hand = 0; hand < 2; hand++ )
 	{
 		vec3_t target, tf, tu, f, r, u;
+		qboolean active = vr.hand_valid[hand] && VR_HandFree( hand, gun ) && vr_touchsnap.value && vr_touchbuttons.value && cls.state == ca_active;
 		float k;
 
-		if( !vr.hand_valid[hand] || !VR_HandFree( hand, gun ) || !vr_touchsnap.value || !vr_touchbuttons.value
-			|| cls.state != ca_active || !( flags & ( 5 << hand )))
+		// near a button: the finger points, the hand stays with the controller
+		vr.point_weight[hand] = active && ( flags & ( 1 << hand )) ? bound( 0.0f, point[hand]->value, 1.0f ) : 0.0f;
+		VR_SetHandPoint( hand, vr.point_weight[hand] );
+
+		if( !active || !( flags & ( 4 << hand )))
 		{
 			vr.snap_blend[hand] = 0.0f; // back to the controller at once
 			continue;
@@ -3487,10 +3512,6 @@ static void VR_SnapHands( qboolean gun )
 			continue;
 		}
 
-		// a different kind of point is taken afresh
-		if( vr.snap_kind[hand] != ( flags & ( 4 << hand ) ? 4 : 1 ))
-			vr.snap_blend[hand] = 0.0f;
-		vr.snap_kind[hand] = flags & ( 4 << hand ) ? 4 : 1;
 		vr.snap_blend[hand] = Q_min( 1.0f, vr.snap_blend[hand] + (float)host.realframetime / VR_SNAP_IN );
 		k = vr.snap_blend[hand];
 		k = k * k * ( 3.0f - 2.0f * k );
@@ -3499,7 +3520,7 @@ static void VR_SnapHands( qboolean gun )
 		VectorCopy( vr.hand_angles[hand], vr.hand_unsnapped_angles[hand] );
 		VectorLerp( vr.hand_unsnapped[hand], k, target, vr.hand_origin[hand] );
 
-		// turned from the controller's rotation to the point's: forward and up
+		// turned from the controller's rotation to the handle's: forward and up
 		// blended, then squared up again
 		AngleVectors( vr.hand_unsnapped_angles[hand], f, r, u );
 		VectorLerp( f, k, tf, f );
@@ -3516,7 +3537,7 @@ static void VR_SnapHands( qboolean gun )
 		VectorsAngles( f, r, u, vr.hand_angles[hand] );
 
 		vr.hand_snapped[hand] = true;
-		vr.hand_pose[hand] = vr.snap_kind[hand] == 4 ? VR_POSE_FIST : VR_POSE_POINT;
+		vr.hand_pose[hand] = VR_POSE_FIST;
 	}
 }
 
@@ -5293,10 +5314,11 @@ static void VR_Info_f( void )
 		for( hand = 0; hand < 2; hand++ )
 		{
 			if( vr.snap_blend[hand] > 0.0f )
-				Con_Printf( "VR: %s hand on a grip point (%s, %.0f%% there), the controller %.1f units away\n", hand ? "right" : "left",
-					vr.snap_kind[hand] == 4 ? "a lever or wheel" : "a press point", vr.snap_blend[hand] * 100.0f,
-					VectorDistance( vr.hand_tracked[hand], vr.hand_origin[hand] ));
-			else Con_Printf( "VR: %s hand on no grip point\n", hand ? "right" : "left" );
+				Con_Printf( "VR: %s hand holds a lever or wheel (%.0f%% there), the controller %.1f units away\n", hand ? "right" : "left",
+					vr.snap_blend[hand] * 100.0f, VectorDistance( vr.hand_tracked[hand], vr.hand_origin[hand] ));
+			else if( vr.point_weight[hand] > 0.0f )
+				Con_Printf( "VR: %s hand near a button, pointing %.0f%%\n", hand ? "right" : "left", vr.point_weight[hand] * 100.0f );
+			else Con_Printf( "VR: %s hand holds nothing it was snapped to\n", hand ? "right" : "left" );
 		}
 		if( FBitSet( (int)vr_touch_flags.value, 3 ))
 			Con_Printf( "VR: touch points at the controllers: left %.1f %.1f %.1f, right %.1f %.1f %.1f\n",
@@ -5455,6 +5477,12 @@ void VR_Init( void )
 	Cvar_RegisterVariable( &vr_reach_rx );
 	Cvar_RegisterVariable( &vr_reach_ry );
 	Cvar_RegisterVariable( &vr_reach_rz );
+	Cvar_RegisterVariable( &vr_reach_lpitch );
+	Cvar_RegisterVariable( &vr_reach_lyaw );
+	Cvar_RegisterVariable( &vr_reach_lroll );
+	Cvar_RegisterVariable( &vr_reach_rpitch );
+	Cvar_RegisterVariable( &vr_reach_ryaw );
+	Cvar_RegisterVariable( &vr_reach_rroll );
 	Cvar_RegisterVariable( &vr_touch_flags );
 	Cvar_RegisterVariable( &vr_touch_haptic );
 	Cvar_RegisterVariable( &vr_touchsnap );
@@ -5477,6 +5505,8 @@ void VR_Init( void )
 	Cvar_RegisterVariable( &vr_snap_rux );
 	Cvar_RegisterVariable( &vr_snap_ruy );
 	Cvar_RegisterVariable( &vr_snap_ruz );
+	Cvar_RegisterVariable( &vr_snap_lw );
+	Cvar_RegisterVariable( &vr_snap_rw );
 	Cvar_RegisterVariable( &vr_head_x );
 	Cvar_RegisterVariable( &vr_head_y );
 	Cvar_RegisterVariable( &vr_head_z );
