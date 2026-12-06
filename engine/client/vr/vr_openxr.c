@@ -250,6 +250,9 @@ static struct
 	float    stair_lag_max; // largest smoothing so far, for vr_info
 	float    head_height; // the head center above the play space floor, game units (vr_heightoffset included)
 	float    duck_lower; // the view is lowered this much while ducked, see VR_UpdateDuckView
+	float    ceiling_lower; // ... and this much more to keep the head under a ceiling, see VR_UpdateCeiling
+	float    ceiling_z; // the ceiling found over the head this frame, for vr_info
+	float    ceiling_prev; // last frame's ceiling_lower
 
 	// hands in the world, this frame: grip position, aim direction.
 	// hand_origin is where the hand is drawn, kept out of walls; the
@@ -414,6 +417,9 @@ static CVAR_DEFINE_AUTO( vr_debug_unfocused, "0", 0, "developer: act as if the h
 #define VR_DUCK_EYE 30.0f // the game's ducked eye height above the feet: duck hull bottom 18 + view offset 12
 #define VR_DUCK_EYE_STAND 64.0f // standing: hull bottom 36 + view offset 28; vr_calibrate maps the head here
 #define VR_DUCK_RATE 10.0f // how fast the view lowers and rises, 1/s
+#define VR_CEILING_CLEAR 4.0f // game units the head center stays below a ceiling (the near plane's top reaches about 3)
+#define VR_CEILING_SPREAD 4.0f // the ceiling is also looked for this far around the head, for edges over it
+#define VR_CEILING_LOOK 96.0f // and this far up from the box's eyes
 
 // hand collision, see VR_CollideHand
 #define VR_HAND_RADIUS 1.5f // game units (~4 cm) kept between a hand and a surface
@@ -1353,11 +1359,98 @@ static void VR_Calibrate_f( void )
 }
 
 // where the STAGE floor is: the bottom of the collision box, with steps
-// smoothed, lowered while ducked so the head fits the ducked box
+// smoothed, lowered while ducked so the head fits the ducked box, and
+// lowered to keep the head under a ceiling
 static void VR_PlayerFeet( vec3_t out )
 {
 	VectorCopy( cl.simorg, out );
-	out[2] = ( vr.feet_valid ? vr.feet_z : VR_BoxBottom( )) - vr.duck_lower;
+	out[2] = ( vr.feet_valid ? vr.feet_z : VR_BoxBottom( )) - vr.duck_lower - vr.ceiling_lower;
+}
+
+// the head center in the world, from the head in the play space (VR_HeadCenter)
+static void VR_HeadWorld( float yaw_degrees, const vec3_t head, vec3_t out )
+{
+	float yaw = DEG2RAD( yaw_degrees );
+	vec3_t feet, turned, local = { 0.0f, 0.0f, head[2] };
+
+	VR_PlayerFeet( feet );
+	VR_YawVector( local, sinf( yaw ), cosf( yaw ), turned );
+	VectorAdd( feet, turned, out );
+	out[0] += vr.room_gap[0];
+	out[1] += vr.room_gap[1];
+}
+
+/*
+VR_UpdateCeiling
+
+Once per rendered frame, after VR_UpdateDuckView and before anything is
+placed from the head. The head can't go through a ceiling: where the
+real head would rise past one (standing up under a low ceiling, jumping,
+the legs tucking up in the air, climbing into a hatch or a vent), the
+view is lowered instead, at once, so the head stays VR_CEILING_CLEAR
+under it, and the world seems to rise with the head. When there's room
+again it lets go smoothly, like VR_UpdateDuckView. This keeps the
+head-in-wall fade for walls.
+
+The ceiling is found with point traces up from the box's eye point,
+moved over to under the head (it may stand off the box, room scale) if
+the way there is clear, and from four points VR_CEILING_SPREAD around
+that, for edges just beside the head: 6 point traces, no allocation.
+*/
+static void VR_UpdateCeiling( float yaw_degrees, const vec3_t head )
+{
+	static const float around[5][2] = { { 0.0f, 0.0f }, { 1.0f, 0.0f }, { -1.0f, 0.0f }, { 0.0f, 1.0f }, { 0.0f, -1.0f } };
+	vec3_t world, eye, under, start, end;
+	float ceiling, target;
+	pmtrace_t tr;
+
+	if( cls.state != ca_active || !cl.worldmodel || vr.space_type != XR_REFERENCE_SPACE_TYPE_STAGE )
+	{
+		vr.ceiling_lower = vr.ceiling_prev = 0.0f;
+		vr.ceiling_z = 0.0f;
+		return;
+	}
+
+	// where the head would be without this frame's lowering
+	vr.ceiling_lower = 0.0f;
+	VR_HeadWorld( yaw_degrees, head, world );
+
+	VectorCopy( cl.simorg, eye );
+	eye[2] += cl.viewheight[2];
+	VectorSet( under, world[0], world[1], eye[2] );
+	tr = CL_TraceLine( eye, under, PM_STUDIO_IGNORE );
+	if( tr.allsolid || tr.startsolid || tr.fraction < 1.0f )
+		VectorCopy( eye, under ); // the head is past a wall: the wall fade has it
+
+	ceiling = eye[2] + VR_CEILING_LOOK;
+	for( int i = 0; i < 5; i++ )
+	{
+		VectorSet( start, under[0] + around[i][0] * VR_CEILING_SPREAD, under[1] + around[i][1] * VR_CEILING_SPREAD, under[2] );
+		if( i > 0 )
+		{
+			// only beside the head where it's open from under it
+			tr = CL_TraceLine( under, start, PM_STUDIO_IGNORE );
+			if( tr.allsolid || tr.startsolid || tr.fraction < 1.0f )
+				continue;
+		}
+		VectorSet( end, start[0], start[1], start[2] + VR_CEILING_LOOK );
+		tr = CL_TraceLine( start, end, PM_STUDIO_IGNORE );
+		if( tr.allsolid || tr.startsolid )
+			continue;
+		ceiling = Q_min( ceiling, start[2] + tr.fraction * VR_CEILING_LOOK );
+	}
+	vr.ceiling_z = ceiling;
+
+	target = Q_max( 0.0f, world[2] - ( ceiling - VR_CEILING_CLEAR ));
+	if( target >= vr.ceiling_prev )
+		vr.ceiling_lower = target; // at once: the head never goes in
+	else
+	{
+		vr.ceiling_lower = vr.ceiling_prev + ( target - vr.ceiling_prev ) * ( 1.0f - expf( -(float)host.realframetime * VR_DUCK_RATE ));
+		if( vr.ceiling_lower - target < 0.05f )
+			vr.ceiling_lower = target;
+	}
+	vr.ceiling_prev = vr.ceiling_lower;
 }
 
 static void VR_ResetRoom( void )
@@ -1489,6 +1582,8 @@ static void VR_UpdateFade( const ref_viewpass_t *rvp, const vec3_t head, const v
 			}
 			if( tr.fraction >= 1.0f )
 				continue;
+			if( tr.plane.normal[2] < -0.7f )
+				continue; // a ceiling: VR_UpdateCeiling keeps the head under it, bumping it isn't a wall
 
 			hit = tr.fraction * reach; // how far along the ray the surface is
 			f = 1.0f - ( hit - dist - VR_WALLFADE_BLACK ) / VR_WALLFADE_RANGE;
@@ -3365,6 +3460,7 @@ static int VR_RenderEyesTimed( const ref_viewpass_t *rvp )
 	VR_UpdateStairs( );
 	VR_HeadCenter( head );
 	VR_UpdateDuckView( head[2] );
+	VR_UpdateCeiling( rvp->viewangles[YAW], head ); // after the duck view, before anything is placed from the head
 	{
 		// where the head faces in the play space, the sticks move relative to it
 		static const XrVector3f xr_forward = { 0.0f, 0.0f, -1.0f };
@@ -3409,17 +3505,7 @@ static int VR_RenderEyesTimed( const ref_viewpass_t *rvp )
 	VR_UpdateFlashlight( ); // from the hand just placed
 	VR_UpdateBeam( rvp, head );
 	VR_PlaceNotice( ); // before the mirror camera takes its corners
-	{
-		// the head's place in the world, for the wall check
-		float yaw = DEG2RAD( rvp->viewangles[YAW] );
-		vec3_t feet, turned, local = { 0.0f, 0.0f, head[2] };
-
-		VR_PlayerFeet( feet );
-		VR_YawVector( local, sinf( yaw ), cosf( yaw ), turned );
-		VectorAdd( feet, turned, head_world );
-		head_world[0] += vr.room_gap[0];
-		head_world[1] += vr.room_gap[1];
-	}
+	VR_HeadWorld( rvp->viewangles[YAW], head, head_world ); // the head's place in the world, for the wall check
 	if( vr.space_type == XR_REFERENCE_SPACE_TYPE_STAGE )
 		VR_UpdateFade( rvp, head, head_world );
 	else vr.fade = 0.0f;
@@ -4732,6 +4818,7 @@ static void VR_Info_f( void )
 	Con_Printf( "VR: head %.2f m above the floor (crouch below %.2f m), %s, %s, view lowered %.1f units\n",
 		vr.head_height / Q_max( 1.0f, vr_worldscale.value ), vr_crouchheight.value,
 		cl.local.usehull == 1 ? "ducked" : "standing", cl.local.onground != -1 ? "on the ground" : "in the air", vr.duck_lower );
+	Con_Printf( "VR: ceiling at %.1f, view lowered %.1f units more to keep the head under it\n", vr.ceiling_z, vr.ceiling_lower );
 	Con_Printf( "VR: moving at %.0f units/s (%.1f m/s) horizontally\n", sqrtf( cl.simvel[0] * cl.simvel[0] + cl.simvel[1] * cl.simvel[1] ),
 		sqrtf( cl.simvel[0] * cl.simvel[0] + cl.simvel[1] * cl.simvel[1] ) / Q_max( 1.0f, vr_worldscale.value ));
 
