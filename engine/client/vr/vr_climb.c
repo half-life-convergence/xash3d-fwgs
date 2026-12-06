@@ -65,7 +65,11 @@ GNU General Public License for more details.
 #define VR_CLIMB_PRESS_OWED  4.0f  // ... with at most this much of it not yet seen to move the box
 #define VR_CLIMB_PRESS_LEAK  8.0f  // units a second of that forgotten (the box was blocked)
 #define VR_CLIMB_PRESS_YIELD 4.0f  // the hand pushing the box back this far (net) from the ladder stops it for the climb
+#define VR_VAULT_MIN       20.0f // mantling onto an obstacle: its top at least this far above the box bottom (lower is a step, walked up)...
+#define VR_VAULT_MAX       56.0f // ... and at most this far (about waist to chest height)
+#define VR_VAULT_REACH     32.0f // ... and within this far ahead
 
+static CVAR_DEFINE_AUTO( vr_mantle, "1", FCVAR_ARCHIVE, "standing in front of a crate or another low obstacle, the right stick pushed up climbs onto it" );
 static CVAR_DEFINE_AUTO( vr_ladders, "1", FCVAR_ARCHIVE, "climb ladders by gripping them hand over hand; 0 = the original ladders (walk onto one, move with the stick)" );
 
 static struct
@@ -88,6 +92,7 @@ static struct
 	float    mantle_done; // units carried forward so far
 	qboolean mantle_blocked; // the last one didn't finish: no new one until the head comes down a little
 	qboolean mantle_duck; // the way off only fits the ducked box: duck on the way
+	qboolean vault; // the mantle is onto an obstacle (VR_StartVault), not off a ladder
 
 	float    press_owed; // units the box was asked to move into the ladder and wasn't yet seen to
 	float    press_last; // the box's origin along the ladder's thin axis last command
@@ -104,6 +109,7 @@ static void VR_LadderSurvey_f( void );
 void VR_ClimbInit( void )
 {
 	Cvar_RegisterVariable( &vr_ladders );
+	Cvar_RegisterVariable( &vr_mantle );
 	Cmd_AddCommand( "vr_ladder_survey", VR_LadderSurvey_f, "developer check: lists the loaded map's ladders the climbing code finds no way off" );
 	vrc.hand = -1;
 }
@@ -318,6 +324,7 @@ static void VR_StartMantle( const vec3_t dir, float top, float forward, qboolean
 	vrc.mantle_duck = duck;
 	vrc.mantle_start = host.realtime;
 	vrc.mantle_done = 0.0f;
+	vrc.vault = false;
 	Con_Reportf( "VR: %s ladder %d%s: box bottom to %.1f (ladder top %.1f), %.0f units toward %.0f degrees\n",
 		what, vrc.ladder, duck ? ", ducking" : "", top, vrc.absmax[2], forward, RAD2DEG( atan2f( dir[1], dir[0] )));
 }
@@ -345,6 +352,96 @@ static qboolean VR_LandingEitherHull( const vec3_t dir, float lift_from, float l
 		return false;
 	*duck = true;
 	return true;
+}
+
+/*
+VR_StartVault
+
+Like Half-Life: Alyx's mantling: standing in front of a crate or another
+obstacle between step and chest height (VR_VAULT_MIN..VR_VAULT_MAX above
+the box bottom) with room on top, the right stick pushed up climbs onto
+it, carried by the ladders' mantle (up, then forward, VR_CMDF_CLIMB).
+Looks along yaw (where the head faces, in the world) with the standing
+box, then with the ducked one (an opening at waist height). The landing
+is VR_FindLanding's, tried one lift at a time from the lowest, so a step
+in front of a higher crate doesn't stop the search; the box is carried
+just above the obstacle's top when the way forward is clear there, so
+it doesn't drop onto it. Once, on the flick: a few dozen box traces.
+*/
+qboolean VR_StartVault( float yaw )
+{
+	vec3_t dir;
+
+	if( !vr_mantle.value || VR_Climbing( ) || cls.state != ca_active || cls.key_dest != key_game
+		|| cl.local.health <= 0 || cl.intermission || cl_nopred.value
+		|| cl.local.onground == -1 || cl.local.usehull != 0 || !clgame.pmove )
+		return false;
+
+	dir[0] = cosf( DEG2RAD( yaw ));
+	dir[1] = sinf( DEG2RAD( yaw ));
+	dir[2] = 0.0f;
+
+	for( int ducked = 0; ducked < 2; ducked++ )
+	{
+		vr_ledgetrace_t trace = ducked ? VR_LedgeTraceDucked : VR_LedgeTrace;
+		float bottom_ofs = VR_BottomOffset( ducked );
+		float shift = VR_BottomOffset( true ) - VR_BottomOffset( false ); // the ducked box's bottom sits this much higher
+		float bottom = cl.simorg[2] + VR_BottomOffset( false ); // where the player stands
+
+		for( float lift = VR_VAULT_MIN; lift <= VR_VAULT_MAX + VR_LANDING_DROP; lift += VR_MANTLE_LIFT_STEP )
+		{
+			float l = ducked ? lift - shift : lift; // VR_FindLanding's lift is from this box's bottom
+			float top, forward, floor_z;
+			vec3_t p, below, low, ahead;
+			vr_ledge_t tr;
+
+			if( !VR_FindLanding( trace, cl.simorg, bottom_ofs, dir, l, l, VR_VAULT_REACH, &top, &forward ))
+				continue;
+
+			// the obstacle's top, under where the box ends up
+			VectorCopy( cl.simorg, p );
+			p[2] += l;
+			VectorMA( p, forward, dir, p );
+			VectorCopy( p, below );
+			below[2] -= VR_LANDING_DROP;
+			tr = trace( p, below );
+			if( tr.startsolid || tr.fraction >= 1.0f )
+				continue;
+			floor_z = p[2] + bottom_ofs - tr.fraction * VR_LANDING_DROP;
+			if( floor_z - bottom < VR_VAULT_MIN || floor_z - bottom > VR_VAULT_MAX )
+				continue; // a step (walked up anyway), or too high
+
+			// just above the top, if the way forward is clear that low too
+			VectorCopy( cl.simorg, low );
+			low[2] += floor_z + VR_MANTLE_CLEAR - ( cl.simorg[2] + bottom_ofs );
+			VectorMA( low, forward, dir, ahead );
+			if( low[2] < cl.simorg[2] + l )
+			{
+				tr = trace( cl.simorg, low );
+				if( !tr.startsolid && tr.fraction >= 1.0f && trace( low, ahead ).fraction >= 1.0f )
+					top = floor_z + VR_MANTLE_CLEAR;
+			}
+
+			VectorCopy( dir, vrc.mantle_dir );
+			vrc.mantle_top = top;
+			vrc.mantle_forward = forward;
+			vrc.mantle = true;
+			vrc.mantle_duck = ducked;
+			vrc.mantle_start = host.realtime;
+			vrc.mantle_done = 0.0f;
+			vrc.mantle_blocked = false;
+			vrc.vault = true;
+			VectorClear( vrc.carry );
+			VR_Haptic( VR_HAND_LEFT, 0.04f, 0.4f );
+			VR_Haptic( VR_HAND_RIGHT, 0.04f, 0.4f );
+			Con_Reportf( "VR: mantling onto an obstacle %.1f units up%s: box bottom to %.1f, %.0f units toward %.0f degrees\n",
+				floor_z - bottom, ducked ? ", ducking" : "", top, forward, yaw );
+			return true;
+		}
+	}
+
+	Con_Reportf( "VR: nothing to mantle onto toward %.0f degrees\n", yaw );
+	return false;
 }
 
 /*
@@ -452,7 +549,7 @@ head the head center; left_busy says the left hand already holds something
 */
 void VR_UpdateClimb( const qboolean valid[2], const vec3_t tracked[2], const vec3_t drawn[2], const vec3_t head, float head_yaw, qboolean left_busy )
 {
-	qboolean allowed = vr_ladders.value && cls.state == ca_active && cls.key_dest == key_game
+	qboolean allowed = cls.state == ca_active && cls.key_dest == key_game
 		&& cl.local.health > 0 && !cl.intermission && !cl_nopred.value;
 
 	if( !allowed )
@@ -466,11 +563,19 @@ void VR_UpdateClimb( const qboolean valid[2], const vec3_t tracked[2], const vec
 	{
 		if( host.realtime - vrc.mantle_start > VR_MANTLE_TIMEOUT )
 		{
-			Con_Reportf( "VR: the way off the ladder is blocked%s\n", vrc.hand >= 0 ? ", holding on" : "" );
+			Con_Reportf( "VR: %s%s\n", vrc.vault ? "the mantle was blocked" : "the way off the ladder is blocked",
+				vrc.hand >= 0 ? ", holding on" : "" );
 			vrc.mantle = false;
-			vrc.mantle_blocked = true;
+			vrc.mantle_blocked = !vrc.vault;
 			vrc.prev_valid = false;
 		}
+		return;
+	}
+
+	// the original ladders: only mantling onto obstacles uses this
+	if( !vr_ladders.value )
+	{
+		VR_ClimbLetGo( );
 		return;
 	}
 
@@ -642,14 +747,15 @@ void VR_ClimbCommand( usercmd_t *cmd, float stick )
 	qboolean jump = FBitSet( cmd->buttons, IN_JUMP ) != 0;
 	vec3_t move = { 0.0f, 0.0f, 0.0f };
 
-	if( !vr_ladders.value )
+	if( !vr_ladders.value && !vrc.mantle )
 	{
 		VR_ClimbLetGo( );
 		vrc.jump_was_down = jump;
 		return;
 	}
 
-	SetBits( VR_CMD_FLAGS( cmd ), VR_CMDF_GRABLADDERS );
+	if( vr_ladders.value )
+		SetBits( VR_CMD_FLAGS( cmd ), VR_CMDF_GRABLADDERS );
 
 	// jump lets go of the ladder
 	if( jump && !vrc.jump_was_down && VR_Climbing( ))
@@ -1342,6 +1448,13 @@ static void VR_LadderSurvey_f( void )
 
 void VR_ClimbInfo( void )
 {
+	if( vrc.mantle && vrc.vault )
+	{
+		Con_Printf( "VR: mantling onto an obstacle (box bottom to %.1f, %.1f of %.0f forward)\n",
+			vrc.mantle_top, vrc.mantle_done, vrc.mantle_forward );
+		return;
+	}
+
 	if( !vr_ladders.value )
 	{
 		Con_Printf( "VR: ladders: the original (vr_ladders 0)\n" );

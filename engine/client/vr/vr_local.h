@@ -168,6 +168,7 @@ void VR_UpdateClimb( const qboolean valid[2], const vec3_t tracked[2], const vec
 void VR_ClimbCommand( usercmd_t *cmd, float stick ); // from VR_CreateMove: the ladder flags and the climb; stick is the move stick's forward push
 void VR_ClimbPaused( usercmd_t *cmd ); // ... instead, while the pause menu is up
 qboolean VR_ClimbHolding( int hand ); // the hand grips a ladder
+qboolean VR_StartVault( float yaw ); // mantle onto a low obstacle along yaw (world degrees) if there's one; from the right stick's up flick
 qboolean VR_Climbing( void );      // a hand grips a ladder, or the player climbs over its top: the climb moves the player
 void VR_ClimbInfo( void );         // for vr_info
 

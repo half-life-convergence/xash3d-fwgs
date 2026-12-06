@@ -947,10 +947,14 @@ static int VR_CrouchButtons( int cmdbuttons )
 		vri.crouch_flick = 0;
 	}
 
-	// the right stick: down crouches, up stands, in both button modes
+	// the right stick: down crouches, up stands, in both button modes; up
+	// while already standing climbs onto an obstacle in front, if there's one
 	if( vri.crouch_flick )
 	{
 		qboolean duck = vri.crouch_flick > 0;
+
+		if( !duck && !vri.crouch_latched && !VR_PhysicalCrouch( ))
+			VR_StartVault( anglemod( cl.viewangles[YAW] + VR_HeadYaw( )));
 
 		if( duck != vri.crouch_latched )
 			Con_Reportf( "VR: crouch %s\n", duck ? "on" : "off" );
