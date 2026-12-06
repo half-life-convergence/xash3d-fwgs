@@ -70,6 +70,7 @@ enum
 	VR_NS_NONE = 0,
 	VR_NS_MANUALRELOAD, // vr_manualreload
 	VR_NS_AUTOCROUCH,   // vr_autocrouch
+	VR_NS_LADDERS,      // vr_ladders (vr_climb.c)
 };
 
 // The hazard course's tips (t0a0 to t0a0d: env_message), in VR words.
@@ -85,7 +86,8 @@ static const vr_notice_def_t vr_notice_defs[] =
 	{ "HZCOMBO", VR_NC_TUTORIAL, "Run, jump with {jump}, crouch under the pipes, and jump again." },
 	{ "HZDUCKJUMP", VR_NC_TUTORIAL, "Run and press {jump}: your legs tuck up in the air on their own, for high ledges.",
 		"Run, press {jump}, then crouch in the air (crouch down, or flick the right stick down) to tuck your legs up.", VR_NS_AUTOCROUCH },
-	{ "HZLADDER", VR_NC_TUTORIAL, "Walk into a ladder and push the left stick forward to climb up, back to climb down." },
+	{ "HZLADDER", VR_NC_TUTORIAL, "Reach for a rung and squeeze grip to hold on, then pull yourself up hand over hand. Climb over the top, or let go beside a ledge to step onto it.",
+		"Walk into a ladder and push the left stick forward to climb up, back to climb down.", VR_NS_LADDERS },
 	{ "HZLJUMP", VR_NC_TUTORIAL, "While running forward, press {jump} twice quickly to make a long jump." },
 	{ "HZLMOD", VR_NC_TUTORIAL, "Be sure you picked up the long jump module at the start of the obstacle." },
 	{ "HZMEDKIT", VR_NC_TUTORIAL, "Point at the health charger and hold {use} until your health is 100 or the charger is empty." },
@@ -214,6 +216,7 @@ static qboolean VR_NoticeSettingOn( int setting )
 	{
 	case VR_NS_MANUALRELOAD: return VR_ManualReload( );
 	case VR_NS_AUTOCROUCH: return VR_AutoCrouch( );
+	case VR_NS_LADDERS: return Cvar_VariableValue( "vr_ladders" ) != 0.0f;
 	}
 	return true;
 }
