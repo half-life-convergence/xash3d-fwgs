@@ -399,6 +399,19 @@ static CVAR_DEFINE_AUTO( vr_handcollide, "1", FCVAR_ARCHIVE, "hands and the weap
 static CVAR_DEFINE_AUTO( vr_weaponcollide, "1", FCVAR_ARCHIVE, "the off hand touches the weapon in the other hand instead of going through it (our VR weapon models)" );
 static CVAR_DEFINE_AUTO( vr_grab_needgrip, "1", FCVAR_ARCHIVE, "the off hand takes hold of a weapon's grab point only while squeezing grip; 0 = as soon as it's close" );
 static CVAR_DEFINE_AUTO( vr_recoil, "1", FCVAR_ARCHIVE, "how hard shots kick the gun hand: 1 = Half-Life's punch per weapon, 0 = no kick" );
+// Touching the world (hlsdk's CBasePlayer::VR_TouchWorld): each hand's
+// touch point relative to the player origin and what the hands can do, for
+// the game DLL in this process, like vr_aim_*. Only the values are used
+// (written every frame, no strings made), the strings stay "0".
+static CVAR_DEFINE_AUTO( vr_touchbuttons, "1", FCVAR_ARCHIVE, "press buttons by touching them with a finger or the gun, and turn wheels by gripping them with a free hand" );
+static CVAR_DEFINE_AUTO( vr_touch_lx, "0", 0, "internal: the left hand's touch point relative to the player origin (value only, set by the engine)" );
+static CVAR_DEFINE_AUTO( vr_touch_ly, "0", 0, "internal: see vr_touch_lx" );
+static CVAR_DEFINE_AUTO( vr_touch_lz, "0", 0, "internal: see vr_touch_lx" );
+static CVAR_DEFINE_AUTO( vr_touch_rx, "0", 0, "internal: the right hand's touch point (the fingertip, or the gun's muzzle) relative to the player origin (value only, set by the engine)" );
+static CVAR_DEFINE_AUTO( vr_touch_ry, "0", 0, "internal: see vr_touch_rx" );
+static CVAR_DEFINE_AUTO( vr_touch_rz, "0", 0, "internal: see vr_touch_rx" );
+static CVAR_DEFINE_AUTO( vr_touch_flags, "0", 0, "internal: 1/2 = the left/right touch point is valid, 4/8 = the left/right hand is free and grips (value only, set by the engine)" );
+static CVAR_DEFINE_AUTO( vr_touch_haptic, "0", 0, "internal: the game adds 1/2 for a buzz in the left/right hand when a touch pressed something; taken and zeroed every frame (value only)" );
 static CVAR_DEFINE_AUTO( vr_recoil_pending, "0", 0, "internal: degrees of punch the client's weapon events added since the last frame; only the value is used, the string isn't kept up to date" );
 static CVAR_DEFINE_AUTO( vr_twohanded, "1", FCVAR_ARCHIVE, "while the off hand holds a weapon's grab point, the weapon aims along the line between the hands" );
 static CVAR_DEFINE_AUTO( vr_debug_handlift, "0 0", 0, "developer: with vr_debug_hands, raise the fake hands by \"left right\" metres (and push both forward by a third value), to test climbing without controllers" );
@@ -3122,6 +3135,66 @@ static void VR_OffhandWeapon( void )
 }
 
 /*
+VR_PublishTouch
+
+For pressing buttons and turning wheels by hand (hlsdk's
+CBasePlayer::VR_TouchWorld, on the server in this process): each hand's
+touch point goes into the vr_touch_* values, relative to the player
+origin. That's the fingertip (VR_FINGER_REACH ahead of the drawn grip),
+or for the right hand holding a weapon the end of its barrel, both from
+the drawn hands, so walls stop them. A hand is free when it holds
+nothing (no gun, ammo, grab point or ladder); a free hand gripping can
+take hold of a wheel. Also plays the buzz the game asked for when a
+touch pressed something. Values only: nothing is allocated.
+*/
+#define VR_FINGER_REACH 3.5f // game units (~9 cm) from the grip to the index fingertip, pointing
+
+static void VR_PublishTouch( qboolean gun )
+{
+	static convar_t *const points[2][3] = { { &vr_touch_lx, &vr_touch_ly, &vr_touch_lz }, { &vr_touch_rx, &vr_touch_ry, &vr_touch_rz } };
+	int flags = 0, haptic = (int)vr_touch_haptic.value;
+
+	vr_touch_haptic.value = 0.0f;
+	for( int hand = 0; hand < 2; hand++ )
+	{
+		vec3_t p, ofs;
+		float trigger, squeeze;
+		qboolean free;
+
+		if( haptic & ( 1 << hand ))
+			VR_Haptic( hand, 0.03f, 0.7f );
+
+		if( !vr_touchbuttons.value || cls.state != ca_active || !vr.hand_valid[hand] || VR_ClimbHolding( hand ))
+			continue;
+
+		if( hand == VR_HAND_RIGHT && gun )
+		{
+			VR_MuzzleOffset( vr.hand_angles[hand], ofs );
+			free = false;
+		}
+		else
+		{
+			vec3_t f;
+
+			AngleVectors( vr.hand_angles[hand], f, NULL, NULL );
+			VectorScale( f, VR_FINGER_REACH, ofs );
+			free = hand == VR_HAND_RIGHT || ( !VR_ReloadHolding( ) && vr.grab_point < 0 );
+		}
+		VectorAdd( vr.hand_origin[hand], ofs, p );
+
+		points[hand][0]->value = p[0] - cl.simorg[0];
+		points[hand][1]->value = p[1] - cl.simorg[1];
+		points[hand][2]->value = p[2] - cl.simorg[2];
+		flags |= 1 << hand;
+
+		VR_HandFingers( hand, &trigger, &squeeze );
+		if( free && squeeze >= 0.6f )
+			flags |= 4 << hand;
+	}
+	vr_touch_flags.value = (float)flags;
+}
+
+/*
 VR_UpdateHands
 
 Both hands in the world for this frame, placed exactly like the eyes
@@ -3254,6 +3327,7 @@ static void VR_UpdateHands( const ref_viewpass_t *rvp, const vec3_t head )
 	if( !vr_handweapon.value || !vr.hand_valid[VR_HAND_RIGHT] || !Cvar_VariableValue( "r_drawviewmodel" ))
 		held = NULL;
 	VR_AddHands( vr.hand_valid, (const vec3_t *)vr.hand_origin, (const vec3_t *)vr.hand_angles, held, vr.hand_pose );
+	VR_PublishTouch( clgame.viewent.model && vr_handweapon.value && vr.hand_valid[VR_HAND_RIGHT] );
 	if( vr.hand_valid[VR_HAND_LEFT] )
 		VR_AddHeldAmmo( vr.hand_origin[VR_HAND_LEFT], vr.hand_angles[VR_HAND_LEFT] );
 }
@@ -4857,6 +4931,10 @@ static void VR_Info_f( void )
 			cl.cmd.viewangles[PITCH], cl.cmd.viewangles[YAW], cl.viewangles[YAW],
 			Cvar_VariableValue( "vr_aim_active" ) ? "at the hand," : "at the eyes,",
 			Cvar_VariableValue( "vr_aim_x" ), Cvar_VariableValue( "vr_aim_y" ), Cvar_VariableValue( "vr_aim_z" ));
+		Con_Printf( "VR: touch points: left %s %.1f %.1f %.1f, right %s %.1f %.1f %.1f from the player%s%s\n",
+			FBitSet( (int)vr_touch_flags.value, 1 ) ? "" : "(none)", vr_touch_lx.value, vr_touch_ly.value, vr_touch_lz.value,
+			FBitSet( (int)vr_touch_flags.value, 2 ) ? "" : "(none)", vr_touch_rx.value, vr_touch_ry.value, vr_touch_rz.value,
+			FBitSet( (int)vr_touch_flags.value, 4 ) ? ", left grips free" : "", FBitSet( (int)vr_touch_flags.value, 8 ) ? ", right grips free" : "" );
 		if( vr.grab_model )
 		{
 			const vr_weapon_shape_t *shape = VR_WeaponShape( vr.grab_model );
@@ -4970,6 +5048,15 @@ void VR_Init( void )
 	Cvar_RegisterVariable( &vr_twohanded );
 	Cvar_RegisterVariable( &vr_recoil );
 	Cvar_RegisterVariable( &vr_recoil_pending );
+	Cvar_RegisterVariable( &vr_touchbuttons );
+	Cvar_RegisterVariable( &vr_touch_lx );
+	Cvar_RegisterVariable( &vr_touch_ly );
+	Cvar_RegisterVariable( &vr_touch_lz );
+	Cvar_RegisterVariable( &vr_touch_rx );
+	Cvar_RegisterVariable( &vr_touch_ry );
+	Cvar_RegisterVariable( &vr_touch_rz );
+	Cvar_RegisterVariable( &vr_touch_flags );
+	Cvar_RegisterVariable( &vr_touch_haptic );
 	Cvar_RegisterVariable( &vr_hidearms );
 	Cvar_RegisterVariable( &vr_pinweapon );
 	Cvar_RegisterVariable( &vr_twosided );
