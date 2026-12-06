@@ -410,8 +410,8 @@ static CVAR_DEFINE_AUTO( vr_touch_lz, "0", 0, "internal: see vr_touch_lx" );
 static CVAR_DEFINE_AUTO( vr_touch_rx, "0", 0, "internal: the right hand's touch point (the fingertip, or the gun's muzzle) relative to the player origin (value only, set by the engine)" );
 static CVAR_DEFINE_AUTO( vr_touch_ry, "0", 0, "internal: see vr_touch_rx" );
 static CVAR_DEFINE_AUTO( vr_touch_rz, "0", 0, "internal: see vr_touch_rx" );
-static CVAR_DEFINE_AUTO( vr_touch_flags, "0", 0, "internal: 1/2 = the left/right touch point is valid, 4/8 = the left/right hand is free and grips (value only, set by the engine)" );
-static CVAR_DEFINE_AUTO( vr_touch_haptic, "0", 0, "internal: the game adds 1/2 for a buzz in the left/right hand when a touch pressed something; taken and zeroed every frame (value only)" );
+static CVAR_DEFINE_AUTO( vr_touch_flags, "0", 0, "internal: 1/2 = the left/right touch point is valid, 4/8 = the left/right hand is free and grips, 16/32 = the left/right hand is free (value only, set by the engine)" );
+static CVAR_DEFINE_AUTO( vr_touch_haptic, "0", 0, "internal: the game adds 1/2 for a buzz in the left/right hand when a touch pressed something, 4/8 for a soft pulse (a charger charging); taken and zeroed every frame (value only)" );
 static CVAR_DEFINE_AUTO( vr_recoil_pending, "0", 0, "internal: degrees of punch the client's weapon events added since the last frame; only the value is used, the string isn't kept up to date" );
 static CVAR_DEFINE_AUTO( vr_twohanded, "1", FCVAR_ARCHIVE, "while the off hand holds a weapon's grab point, the weapon aims along the line between the hands" );
 static CVAR_DEFINE_AUTO( vr_debug_handlift, "0 0", 0, "developer: with vr_debug_hands, raise the fake hands by \"left right\" metres (and push both forward by a third value), to test climbing without controllers" );
@@ -3143,9 +3143,10 @@ touch point goes into the vr_touch_* values, relative to the player
 origin. That's the fingertip (VR_FINGER_REACH ahead of the drawn grip),
 or for the right hand holding a weapon the end of its barrel, both from
 the drawn hands, so walls stop them. A hand is free when it holds
-nothing (no gun, ammo, grab point or ladder); a free hand gripping can
-take hold of a wheel. Also plays the buzz the game asked for when a
-touch pressed something. Values only: nothing is allocated.
+nothing (no gun, ammo, grab point or ladder); a free hand charges at a
+health or HEV charger it rests on, and a free hand gripping can take
+hold of a wheel. Also plays the buzz the game asked for when a touch
+pressed something, and the soft pulse of each charger tick. Values only: nothing is allocated.
 */
 #define VR_FINGER_REACH 3.5f // game units (~9 cm) from the grip to the index fingertip, pointing
 
@@ -3163,6 +3164,8 @@ static void VR_PublishTouch( qboolean gun )
 
 		if( haptic & ( 1 << hand ))
 			VR_Haptic( hand, 0.03f, 0.7f );
+		else if( haptic & ( 4 << hand ))
+			VR_Haptic( hand, 0.04f, 0.25f );
 
 		if( !vr_touchbuttons.value || cls.state != ca_active || !vr.hand_valid[hand] || VR_ClimbHolding( hand ))
 			continue;
@@ -3188,6 +3191,8 @@ static void VR_PublishTouch( qboolean gun )
 		flags |= 1 << hand;
 
 		VR_HandFingers( hand, &trigger, &squeeze );
+		if( free )
+			flags |= 16 << hand;
 		if( free && squeeze >= 0.6f )
 			flags |= 4 << hand;
 	}
