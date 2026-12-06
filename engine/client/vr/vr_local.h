@@ -41,6 +41,7 @@ XrSession VR_GetSession( void );
 qboolean VR_SessionFocused( void );
 qboolean VR_LoadProc( XrInstance instance, const char *name, PFN_xrVoidFunction *func );
 const char *VR_ResultString( XrResult result );
+qboolean VR_HasFrameController( void ); // the runtime has the Steam Frame controller profile (XR_VALVE_frame_controller_interaction), enabled
 float VR_HeadYaw( void ); // degrees, where the head faces in the play space, game convention
 qboolean VR_HandYaw( int hand, float *yaw ); // degrees, where a hand points in the play space; false if not tracked
 qboolean VR_PhysicalCrouch( void ); // the real head is below vr_crouchheight

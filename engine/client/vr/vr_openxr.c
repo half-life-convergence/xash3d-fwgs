@@ -32,6 +32,7 @@ GNU General Public License for more details.
 #endif
 
 #define VR_OPENGL_EXTENSION "XR_KHR_opengl_enable"
+#define VR_FRAME_CONTROLLER_EXTENSION "XR_VALVE_frame_controller_interaction" // the Steam Frame controllers' own profile, not in the SDK headers yet
 
 static PFN_xrGetInstanceProcAddr                  pxrGetInstanceProcAddr;
 static PFN_xrEnumerateInstanceExtensionProperties pxrEnumerateInstanceExtensionProperties;
@@ -198,6 +199,7 @@ static struct
 {
 	qboolean   initialized;
 	qboolean   has_opengl;
+	qboolean   has_frame_controller; // XR_VALVE_frame_controller_interaction is enabled
 	XrInstance instance;
 	XrSystemId system;
 	uint32_t   eye_width; // recommended per-eye render size
@@ -537,7 +539,8 @@ static qboolean VR_CreateInstance( void )
 {
 	XrInstanceCreateInfo info = { XR_TYPE_INSTANCE_CREATE_INFO };
 	XrInstanceProperties props = { XR_TYPE_INSTANCE_PROPERTIES };
-	const char *extensions[1];
+	const char *extensions[2];
+	uint32_t num_extensions = 0;
 	XrResult result;
 
 	if( !VR_GET_PROC( XR_NULL_HANDLE, xrEnumerateInstanceExtensionProperties )
@@ -552,14 +555,21 @@ static qboolean VR_CreateInstance( void )
 		return false;
 	}
 
-	extensions[0] = VR_OPENGL_EXTENSION;
+	extensions[num_extensions++] = VR_OPENGL_EXTENSION;
+
+	// SteamVR's profile for the Steam Frame controllers (right A/B/X/Y, menu
+	// and bumper, left d-pad and view); without it SteamVR maps the other
+	// profiles' bindings onto them
+	vr.has_frame_controller = VR_HasExtension( VR_FRAME_CONTROLLER_EXTENSION );
+	if( vr.has_frame_controller )
+		extensions[num_extensions++] = VR_FRAME_CONTROLLER_EXTENSION;
 
 	Q_strncpy( info.applicationInfo.applicationName, "Half-Life: Convergence", sizeof( info.applicationInfo.applicationName ));
 	info.applicationInfo.applicationVersion = 1;
 	Q_strncpy( info.applicationInfo.engineName, XASH_ENGINE_NAME, sizeof( info.applicationInfo.engineName ));
 	info.applicationInfo.engineVersion = 1;
 	info.applicationInfo.apiVersion = XR_API_VERSION_1_0; // widest runtime support, we need nothing from 1.1 yet
-	info.enabledExtensionCount = ARRAYSIZE( extensions );
+	info.enabledExtensionCount = num_extensions;
 	info.enabledExtensionNames = extensions;
 
 	result = pxrCreateInstance( &info, &vr.instance );
@@ -4895,6 +4905,11 @@ XrSession VR_GetSession( void )
 qboolean VR_SessionFocused( void )
 {
 	return vr.running && vr.session_state == XR_SESSION_STATE_FOCUSED;
+}
+
+qboolean VR_HasFrameController( void )
+{
+	return vr.has_frame_controller;
 }
 
 float VR_HeadYaw( void )

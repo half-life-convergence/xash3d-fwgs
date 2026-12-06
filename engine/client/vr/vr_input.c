@@ -71,6 +71,7 @@ typedef enum
 	VR_ACT_RELOAD,
 	VR_ACT_MENU,
 	VR_ACT_NEXTWEAPON,
+	VR_ACT_BACK, // steps back a page in the menu; shares its button with a game action
 	VR_ACT_FINGER_TRIGGER, // float, per hand: how far the trigger is pulled, for the hand model
 	VR_ACT_FINGER_SQUEEZE, // float, per hand: how hard the grip is squeezed, for the hand model
 	VR_ACT_GRIP_POSE, // pose, per hand: where the hand holds things
@@ -99,6 +100,7 @@ static const vr_action_def_t vr_action_defs[VR_ACT_COUNT] =
 	{ "reload", "Reload", XR_ACTION_TYPE_BOOLEAN_INPUT, IN_RELOAD },
 	{ "menu", "Menu", XR_ACTION_TYPE_BOOLEAN_INPUT, 0 },
 	{ "next_weapon", "Next weapon", XR_ACTION_TYPE_BOOLEAN_INPUT, 0 },
+	{ "menu_back", "Menu: back", XR_ACTION_TYPE_BOOLEAN_INPUT, 0 },
 	{ "finger_trigger", "Index finger (hand pose)", XR_ACTION_TYPE_FLOAT_INPUT, 0 },
 	{ "finger_squeeze", "Hand closing (hand pose)", XR_ACTION_TYPE_FLOAT_INPUT, 0 },
 	{ "hand_grip", "Hand grip pose", XR_ACTION_TYPE_POSE_INPUT, 0 },
@@ -142,6 +144,8 @@ static const vr_binding_t vr_bindings_index[] =
 	{ VR_ACT_RELOAD, "/user/hand/right/input/b/click" },
 	{ VR_ACT_USE, "/user/hand/left/input/a/click" },
 	{ VR_ACT_NEXTWEAPON, "/user/hand/left/input/b/click" }, // crouch is on the right stick
+	{ VR_ACT_BACK, "/user/hand/right/input/b/click" },
+	{ VR_ACT_BACK, "/user/hand/left/input/b/click" },
 	{ VR_ACT_MENU, "/user/hand/left/input/thumbstick/click" },
 	{ VR_ACT_MENU, "/user/hand/right/input/thumbstick/click" }, // the turn stick's click is free; either stick opens the menu
 };
@@ -158,7 +162,30 @@ static const vr_binding_t vr_bindings_touch[] =
 	{ VR_ACT_RELOAD, "/user/hand/right/input/b/click" },
 	{ VR_ACT_USE, "/user/hand/left/input/x/click" },
 	{ VR_ACT_NEXTWEAPON, "/user/hand/left/input/y/click" }, // crouch is on the right stick
+	{ VR_ACT_BACK, "/user/hand/right/input/b/click" },
+	{ VR_ACT_BACK, "/user/hand/left/input/y/click" },
 	{ VR_ACT_MENU, "/user/hand/left/input/menu/click" }, // the right controller's only button left is the system one, which the runtime keeps
+};
+
+// The Steam Frame's controllers (XR_VALVE_frame_controller_interaction):
+// the right one has A/B/X/Y, a menu button and a bumper, the left one a
+// d-pad and a view button. Both menu and view pause.
+static const vr_binding_t vr_bindings_frame[] =
+{
+	VR_HAND_POSES,
+	VR_HAND_FINGERS,
+	{ VR_ACT_MOVE, "/user/hand/left/input/thumbstick" },
+	{ VR_ACT_TURN, "/user/hand/right/input/thumbstick" },
+	{ VR_ACT_FIRE, "/user/hand/right/input/trigger/value" },
+	{ VR_ACT_ALTFIRE, "/user/hand/right/input/bumper/click" },
+	{ VR_ACT_JUMP, "/user/hand/right/input/a/click" },
+	{ VR_ACT_USE, "/user/hand/right/input/b/click" },
+	{ VR_ACT_BACK, "/user/hand/right/input/b/click" },
+	{ VR_ACT_RELOAD, "/user/hand/right/input/x/click" }, // drops the magazine with vr_manualreload 1
+	{ VR_ACT_NEXTWEAPON, "/user/hand/right/input/y/click" },
+	{ VR_ACT_NEXTWEAPON, "/user/hand/right/input/thumbstick/click" },
+	{ VR_ACT_MENU, "/user/hand/right/input/menu/click" },
+	{ VR_ACT_MENU, "/user/hand/left/input/view/click" },
 };
 
 static const vr_binding_t vr_bindings_simple[] =
@@ -177,6 +204,7 @@ static const struct
 	size_t count;
 } vr_profiles[] =
 {
+	{ "/interaction_profiles/valve/frame_controller", vr_bindings_frame, ARRAYSIZE( vr_bindings_frame ) }, // only with its extension, see VR_SuggestBindings
 	{ "/interaction_profiles/valve/index_controller", vr_bindings_index, ARRAYSIZE( vr_bindings_index ) },
 	{ "/interaction_profiles/oculus/touch_controller", vr_bindings_touch, ARRAYSIZE( vr_bindings_touch ) },
 	{ "/interaction_profiles/khr/simple_controller", vr_bindings_simple, ARRAYSIZE( vr_bindings_simple ) },
@@ -194,14 +222,15 @@ static struct
 	int          buttons; // IN_ bits held
 	qboolean     menu;
 	qboolean     nextweapon;
+	qboolean     back; // the menu's back button
 	XrVector2f   move;
 	XrVector2f   turn;
 	float        fingers[2][2]; // [left, right][trigger, squeeze], 0 to 1
 
 	// edge tracking
 	qboolean     menu_was_down;
-	qboolean     back_was_down; // B (reload) or the left B/Y (next weapon), which step back in the menu
-	qboolean     back_hold; // B closed the menu: no reload until it's let go
+	qboolean     back_was_down; // the menu back button (B, and the left B/Y on Index and Touch)
+	qboolean     back_hold; // back closed the menu: the game actions on its button wait until it's let go
 	qboolean     nextweapon_was_down;
 	qboolean     flashlight_pending; // switched at the temple, VR_CreateMove sends impulse 100
 	qboolean     headlamp_pull; // the left trigger was pulled at the head flashlight's switch and is still held
@@ -268,6 +297,10 @@ static void VR_SuggestBindings( void )
 		XrResult result;
 
 		if( vr_profiles[p].count > ARRAYSIZE( suggested ))
+			continue;
+
+		// the runtime refuses a profile from an extension that isn't enabled
+		if( vr_profiles[p].bindings == vr_bindings_frame && !VR_HasFrameController( ))
 			continue;
 
 		for( b = 0; b < vr_profiles[p].count; b++ )
@@ -504,14 +537,14 @@ const char *VR_InputName( const char *action )
 	static const struct
 	{
 		const char *action;
-		const char *index, *touch, *other;
+		const char *index, *touch, *frame, *other;
 	} names[] =
 	{
-		{ "use", "left A", "X", "left A / X" },
-		{ "next", "left B", "Y", "left B / Y" },
-		{ "jump", "right A", "A", "right A" },
-		{ "reload", "right B", "B", "right B" },
-		{ "alt", "press the right trackpad", "click the right stick", "press the alternate fire button" },
+		{ "use", "left A", "X", "B", "left A / X" },
+		{ "next", "left B", "Y", "Y", "left B / Y" },
+		{ "jump", "right A", "A", "A", "right A" },
+		{ "reload", "right B", "B", "X", "right B" },
+		{ "alt", "press the right trackpad", "click the right stick", "press the right bumper", "press the alternate fire button" },
 	};
 	const char *profile = vri.profile > 0 ? vr_profiles[vri.profile - 1].profile : "";
 	size_t i;
@@ -524,6 +557,8 @@ const char *VR_InputName( const char *action )
 			return names[i].index;
 		if( !Q_strcmp( profile, "/interaction_profiles/oculus/touch_controller" ))
 			return names[i].touch;
+		if( !Q_strcmp( profile, "/interaction_profiles/valve/frame_controller" ))
+			return names[i].frame;
 		return names[i].other;
 	}
 	return action;
@@ -626,6 +661,7 @@ static void VR_ReadActions( void )
 	vri.buttons = 0;
 	vri.menu = false;
 	vri.nextweapon = false;
+	vri.back = false;
 	vri.move.x = vri.move.y = vri.turn.x = vri.turn.y = 0.0f;
 	memset( vri.fingers, 0, sizeof( vri.fingers ));
 
@@ -647,6 +683,7 @@ static void VR_ReadActions( void )
 
 			vri.menu = VR_Bool( VR_ACT_MENU );
 			vri.nextweapon = VR_Bool( VR_ACT_NEXTWEAPON );
+			vri.back = VR_Bool( VR_ACT_BACK );
 			vri.move = VR_Vector( VR_ACT_MOVE );
 			vri.turn = VR_Vector( VR_ACT_TURN );
 
@@ -701,20 +738,16 @@ void VR_PreCreateMove( float frametime )
 		VR_MenuButton( );
 	vri.menu_was_down = vri.menu;
 
-	// B on either controller (reload on the right, next weapon on the left)
-	// steps back a page in the menu and closes the pause menu from its first
-	// page. When it closes the menu the button is still down: it mustn't
-	// also reload or switch weapons as the game comes back.
+	// the back button (B; on Index and Touch the left B/Y too) steps back a
+	// page in the menu and closes the pause menu from its first page. When
+	// it closes the menu the button is still down: the game action sharing
+	// it (reload, use, next weapon) mustn't also happen as the game comes back.
+	if( vri.back && !vri.back_was_down && VR_MenuBackButton( ))
 	{
-		qboolean back = FBitSet( vri.buttons, IN_RELOAD ) || vri.nextweapon;
-
-		if( back && !vri.back_was_down && VR_MenuBackButton( ))
-		{
-			vri.back_hold = true;
-			vri.nextweapon_was_down = vri.nextweapon;
-		}
-		vri.back_was_down = back;
+		vri.back_hold = true;
+		vri.nextweapon_was_down = vri.nextweapon;
 	}
+	vri.back_was_down = vri.back;
 
 	// the pause menu takes the right hand and the trigger; while it's up
 	// nothing else of the game reacts to the controllers
@@ -958,11 +991,11 @@ void VR_CreateMove( usercmd_t *cmd )
 	{
 		int buttons = VR_CrouchButtons( cmd->buttons );
 
-		// B stepped back in the menu: no reload from it until it's let go
+		// back closed the menu: nothing from its button until it's let go
 		if( vri.back_hold )
 		{
-			if( FBitSet( buttons, IN_RELOAD ) || vri.nextweapon )
-				ClearBits( buttons, IN_RELOAD );
+			if( vri.back )
+				ClearBits( buttons, IN_RELOAD | IN_USE );
 			else vri.back_hold = false;
 		}
 
