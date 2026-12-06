@@ -250,6 +250,7 @@ static const vr_menu_option_t vr_opt_turnmode = VR_OPT_LIST( "vr_turnmode", vr_v
 static const vr_menu_option_t vr_opt_snapturn = VR_OPT_LIST( "vr_snapturn", vr_values_snap, vr_names_snap );
 static const vr_menu_option_t vr_opt_turnspeed = VR_OPT_RANGE( "vr_turnspeed", 60.0f, 360.0f, 30.0f, 1.0f, "%.0f deg/s", NULL );
 static const vr_menu_option_t vr_opt_movespeed = VR_OPT_RANGE( "vr_movespeed", 0.0f, 8.0f, 0.5f, 1.0f, "%.1f m/s", "Original" );
+static const vr_menu_option_t vr_opt_runspeed = VR_OPT_RANGE( "vr_runspeed", 4.0f, 8.0f, 0.5f, 1.0f, "%.1f m/s", NULL );
 static const vr_menu_option_t vr_opt_movedir = VR_OPT_LIST( "vr_movedir", vr_values_offon, vr_names_movedir );
 static const vr_menu_option_t vr_opt_crouchtoggle = VR_OPT_LIST( "vr_crouchtoggle", vr_values_crouchbutton, vr_names_crouchbutton );
 static const vr_menu_option_t vr_opt_crouchheight = VR_OPT_RANGE( "vr_crouchheight", 0.0f, 1.5f, 0.1f, 1.0f, "%.1f m", "Off" );
@@ -337,6 +338,7 @@ static const vr_menu_item_t vr_menu_controls_items[] =
 	VR_ROW( "Snap angle", "How far one snap turn goes.", vr_opt_snapturn ),
 	VR_ROW( "Turn speed", "How fast smooth turning goes.", vr_opt_turnspeed ),
 	VR_ROW( "Move speed", "Walking speed at full stick.", vr_opt_movespeed ),
+	VR_ROW( "Run speed", "Click the left stick to run until you stop.", vr_opt_runspeed ),
 	VR_ROW( "Move direction", "Walk where the head looks or the left hand points.", vr_opt_movedir ),
 	VR_ROW( "Crouch button", "Press once to crouch, or hold it.", vr_opt_crouchtoggle ),
 	VR_ROW( "Real crouching", "Crouch when your head goes below this height.", vr_opt_crouchheight ),

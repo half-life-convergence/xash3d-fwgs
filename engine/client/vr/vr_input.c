@@ -42,6 +42,7 @@ static CVAR_DEFINE_AUTO( vr_turnmode, "0", FCVAR_ARCHIVE, "right stick turning: 
 static CVAR_DEFINE_AUTO( vr_snapturn, "45", FCVAR_ARCHIVE, "degrees per snap turn" );
 static CVAR_DEFINE_AUTO( vr_turnspeed, "120", FCVAR_ARCHIVE, "smooth turning speed, degrees per second" );
 static CVAR_DEFINE_AUTO( vr_movespeed, "4", FCVAR_ARCHIVE, "stick movement speed at full tilt in metres per second (the original game runs at ~8); 0 = the original full speed" );
+static CVAR_DEFINE_AUTO( vr_runspeed, "6.5", FCVAR_ARCHIVE, "running speed in metres per second, toggled with the left stick click until the player stops (capped at sv_maxspeed, ~8 m/s); only with vr_movespeed above 0" );
 static CVAR_DEFINE_AUTO( vr_autocrouch, "1", FCVAR_ARCHIVE, "jumping ducks the player until landing, like a crouch jump, so ledges and vents need only the jump button" );
 static CVAR_DEFINE_AUTO( vr_crouchtoggle, "1", FCVAR_ARCHIVE, "the crouch button: 1 = press to toggle ducking, 0 = hold to duck" );
 static CVAR_DEFINE_AUTO( vr_instantduck, "1", FCVAR_ARCHIVE, "ducking on the ground: 1 = at once, 0 = the original 0.4 s" );
@@ -72,6 +73,7 @@ typedef enum
 	VR_ACT_MENU,
 	VR_ACT_NEXTWEAPON,
 	VR_ACT_BACK, // steps back a page in the menu; shares its button with a game action
+	VR_ACT_RUN, // toggles running until the player stops
 	VR_ACT_FINGER_TRIGGER, // float, per hand: how far the trigger is pulled, for the hand model
 	VR_ACT_FINGER_SQUEEZE, // float, per hand: how hard the grip is squeezed, for the hand model
 	VR_ACT_GRIP_POSE, // pose, per hand: where the hand holds things
@@ -101,6 +103,7 @@ static const vr_action_def_t vr_action_defs[VR_ACT_COUNT] =
 	{ "menu", "Menu", XR_ACTION_TYPE_BOOLEAN_INPUT, 0 },
 	{ "next_weapon", "Next weapon", XR_ACTION_TYPE_BOOLEAN_INPUT, 0 },
 	{ "menu_back", "Menu: back", XR_ACTION_TYPE_BOOLEAN_INPUT, 0 },
+	{ "run", "Run (toggle, until stopping)", XR_ACTION_TYPE_BOOLEAN_INPUT, 0 },
 	{ "finger_trigger", "Index finger (hand pose)", XR_ACTION_TYPE_FLOAT_INPUT, 0 },
 	{ "finger_squeeze", "Hand closing (hand pose)", XR_ACTION_TYPE_FLOAT_INPUT, 0 },
 	{ "hand_grip", "Hand grip pose", XR_ACTION_TYPE_POSE_INPUT, 0 },
@@ -146,8 +149,8 @@ static const vr_binding_t vr_bindings_index[] =
 	{ VR_ACT_NEXTWEAPON, "/user/hand/left/input/b/click" }, // crouch is on the right stick
 	{ VR_ACT_BACK, "/user/hand/right/input/b/click" },
 	{ VR_ACT_BACK, "/user/hand/left/input/b/click" },
-	{ VR_ACT_MENU, "/user/hand/left/input/thumbstick/click" },
-	{ VR_ACT_MENU, "/user/hand/right/input/thumbstick/click" }, // the turn stick's click is free; either stick opens the menu
+	{ VR_ACT_RUN, "/user/hand/left/input/thumbstick/click" },
+	{ VR_ACT_MENU, "/user/hand/right/input/thumbstick/click" }, // the turn stick's click is free
 };
 
 static const vr_binding_t vr_bindings_touch[] =
@@ -164,6 +167,7 @@ static const vr_binding_t vr_bindings_touch[] =
 	{ VR_ACT_NEXTWEAPON, "/user/hand/left/input/y/click" }, // crouch is on the right stick
 	{ VR_ACT_BACK, "/user/hand/right/input/b/click" },
 	{ VR_ACT_BACK, "/user/hand/left/input/y/click" },
+	{ VR_ACT_RUN, "/user/hand/left/input/thumbstick/click" },
 	{ VR_ACT_MENU, "/user/hand/left/input/menu/click" }, // the right controller's only button left is the system one, which the runtime keeps
 };
 
@@ -184,6 +188,7 @@ static const vr_binding_t vr_bindings_frame[] =
 	{ VR_ACT_RELOAD, "/user/hand/right/input/x/click" }, // drops the magazine with vr_manualreload 1
 	{ VR_ACT_NEXTWEAPON, "/user/hand/right/input/y/click" },
 	{ VR_ACT_NEXTWEAPON, "/user/hand/right/input/thumbstick/click" },
+	{ VR_ACT_RUN, "/user/hand/left/input/thumbstick/click" },
 	{ VR_ACT_MENU, "/user/hand/right/input/menu/click" },
 	{ VR_ACT_MENU, "/user/hand/left/input/view/click" },
 };
@@ -223,6 +228,7 @@ static struct
 	qboolean     menu;
 	qboolean     nextweapon;
 	qboolean     back; // the menu's back button
+	qboolean     run_button; // the run button is held
 	XrVector2f   move;
 	XrVector2f   turn;
 	float        fingers[2][2]; // [left, right][trigger, squeeze], 0 to 1
@@ -232,6 +238,9 @@ static struct
 	qboolean     back_was_down; // the menu back button (B, and the left B/Y on Index and Touch)
 	qboolean     back_hold; // back closed the menu: the game actions on its button wait until it's let go
 	qboolean     nextweapon_was_down;
+	qboolean     run_was_down;
+	qboolean     running; // toggled by the run button, until the move stick rests
+	double       run_still; // since when the move stick has been at rest while running, 0 = it isn't
 	qboolean     flashlight_pending; // switched at the temple, VR_CreateMove sends impulse 100
 	qboolean     headlamp_pull; // the left trigger was pulled at the head flashlight's switch and is still held
 	qboolean     snap_armed; // the turn stick went back to center since the last snap
@@ -242,6 +251,7 @@ static struct
 	qboolean     crouch_latched; // vr_crouchtoggle: ducked by the button
 	qboolean     crouch_debug_press; // vr_debug_crouchpress
 	qboolean     reload_debug_press; // vr_debug_reloadpress
+	qboolean     run_debug_press; // vr_debug_runpress
 	qboolean     jump_ducking; // vr_autocrouch: a jump is under way
 	qboolean     jump_left_ground; // ... and the player has left the ground
 	double       jump_time;
@@ -252,6 +262,11 @@ static struct
 static void VR_DebugReloadPress_f( void )
 {
 	vri.reload_debug_press = true;
+}
+
+static void VR_DebugRunPress_f( void )
+{
+	vri.run_debug_press = true;
 }
 
 static void VR_DebugCrouchPress_f( void )
@@ -335,11 +350,13 @@ void VR_RegisterInput( void )
 	Cvar_RegisterVariable( &vr_snapturn );
 	Cvar_RegisterVariable( &vr_turnspeed );
 	Cvar_RegisterVariable( &vr_movespeed );
+	Cvar_RegisterVariable( &vr_runspeed );
 	Cvar_RegisterVariable( &vr_movedir );
 	Cvar_RegisterVariable( &vr_crouchtoggle );
 	Cvar_RegisterVariable( &vr_instantduck );
 	Cvar_RegisterVariable( &vr_autocrouch );
 	Cmd_AddCommand( "vr_debug_crouchpress", VR_DebugCrouchPress_f, "developer: press the crouch button once, to test without controllers" );
+	Cmd_AddCommand( "vr_debug_runpress", VR_DebugRunPress_f, "developer: press the run button once, to test without controllers" );
 	Cmd_AddCommand( "vr_debug_reloadpress", VR_DebugReloadPress_f, "developer: press the reload button once (the magazine eject), to test without controllers" );
 	Cvar_RegisterVariable( &vr_debug_sticks );
 	Cvar_RegisterVariable( &vr_debug_hands );
@@ -662,6 +679,7 @@ static void VR_ReadActions( void )
 	vri.menu = false;
 	vri.nextweapon = false;
 	vri.back = false;
+	vri.run_button = false;
 	vri.move.x = vri.move.y = vri.turn.x = vri.turn.y = 0.0f;
 	memset( vri.fingers, 0, sizeof( vri.fingers ));
 
@@ -684,6 +702,7 @@ static void VR_ReadActions( void )
 			vri.menu = VR_Bool( VR_ACT_MENU );
 			vri.nextweapon = VR_Bool( VR_ACT_NEXTWEAPON );
 			vri.back = VR_Bool( VR_ACT_BACK );
+			vri.run_button = VR_Bool( VR_ACT_RUN );
 			vri.move = VR_Vector( VR_ACT_MOVE );
 			vri.turn = VR_Vector( VR_ACT_TURN );
 
@@ -705,6 +724,8 @@ static void VR_ReadActions( void )
 		vri.turn.y = sticks[3];
 	}
 }
+
+#define VR_RUN_STOP 0.25 // seconds the move stick rests before running ends
 
 static float VR_Deadzone( float v )
 {
@@ -758,6 +779,21 @@ void VR_PreCreateMove( float frametime )
 		vri.crouch_flick = 0;
 		return;
 	}
+
+	// the run button toggles running; VR_CreateMove ends it when the player stops
+	if( vri.run_debug_press )
+	{
+		vri.run_button = true;
+		vri.run_debug_press = false;
+	}
+	if( vri.run_button && !vri.run_was_down && cls.key_dest == key_game )
+	{
+		vri.running = !vri.running;
+		vri.run_still = 0.0;
+		VR_Haptic( VR_HAND_LEFT, 0.03f, vri.running ? 0.5f : 0.25f );
+		Con_Reportf( "VR: running %s\n", vri.running ? "on" : "off" );
+	}
+	vri.run_was_down = vri.run_button;
 
 	// next weapon on press (the HUD's weapon menu, fire picks)
 	if( vri.nextweapon && !vri.nextweapon_was_down && cls.key_dest == key_game )
@@ -1037,6 +1073,25 @@ void VR_CreateMove( usercmd_t *cmd )
 
 	mx = VR_Deadzone( vri.move.x );
 	my = VR_Deadzone( vri.move.y );
+
+	// running lasts until the player stops: the stick at rest for a moment
+	// (not just passing through the middle when changing direction), dying
+	// or climbing. VR_RUN_STOP is short enough to feel like stopping.
+	if( vri.running )
+	{
+		if( cls.state != ca_active || cl.local.health <= 0 || VR_Climbing( ))
+			vri.running = false;
+		else if( mx != 0.0f || my != 0.0f )
+			vri.run_still = 0.0;
+		else if( vri.run_still == 0.0 )
+			vri.run_still = host.realtime;
+		else if( host.realtime - vri.run_still > VR_RUN_STOP )
+			vri.running = false;
+
+		if( !vri.running )
+			Con_Reportf( "VR: running off (stopped)\n" );
+	}
+
 	if( mx != 0.0f || my != 0.0f )
 	{
 		// head forward = (cos h, sin h), head right = (sin h, -cos h) in the
@@ -1051,7 +1106,9 @@ void VR_CreateMove( usercmd_t *cmd )
 		{
 			// player movement caps the speed at sv_maxspeed (320), so anything
 			// below that comes out exactly; the keyboard keeps its own speeds
-			fwd = side = vr_movespeed.value * Q_max( 1.0f, Cvar_VariableValue( "vr_worldscale" ));
+			float speed = vri.running ? Q_max( vr_movespeed.value, vr_runspeed.value ) : vr_movespeed.value;
+
+			fwd = side = speed * Q_max( 1.0f, Cvar_VariableValue( "vr_worldscale" ));
 		}
 		else
 		{
