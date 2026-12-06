@@ -410,13 +410,19 @@ static CVAR_DEFINE_AUTO( vr_recoil, "1", FCVAR_ARCHIVE, "how hard shots kick the
 // touch point relative to the player origin and what the hands can do, for
 // the game DLL in this process, like vr_aim_*. Only the values are used
 // (written every frame, no strings made), the strings stay "0".
-static CVAR_DEFINE_AUTO( vr_touchbuttons, "1", FCVAR_ARCHIVE, "press buttons by touching them with a finger or the gun, pull levers and turn wheels by gripping them with a free hand, and look into retinal scanners" );
+static CVAR_DEFINE_AUTO( vr_touchbuttons, "1", FCVAR_ARCHIVE, "press buttons by touching them with a finger or the gun, pull levers, turn wheels, pick up items and push or drag crates with a free hand, and look into retinal scanners" );
 static CVAR_DEFINE_AUTO( vr_touch_lx, "0", 0, "internal: the left hand's touch point relative to the player origin (value only, set by the engine)" );
 static CVAR_DEFINE_AUTO( vr_touch_ly, "0", 0, "internal: see vr_touch_lx" );
 static CVAR_DEFINE_AUTO( vr_touch_lz, "0", 0, "internal: see vr_touch_lx" );
 static CVAR_DEFINE_AUTO( vr_touch_rx, "0", 0, "internal: the right hand's touch point (the fingertip, or the gun's muzzle) relative to the player origin (value only, set by the engine)" );
 static CVAR_DEFINE_AUTO( vr_touch_ry, "0", 0, "internal: see vr_touch_rx" );
 static CVAR_DEFINE_AUTO( vr_touch_rz, "0", 0, "internal: see vr_touch_rx" );
+static CVAR_DEFINE_AUTO( vr_reach_lx, "0", 0, "internal: the left touch point where the controller is (not kept out of walls or crates), relative to the player origin, for pushing and dragging crates (value only, set by the engine, valid with vr_touch_flags 1)" );
+static CVAR_DEFINE_AUTO( vr_reach_ly, "0", 0, "internal: see vr_reach_lx" );
+static CVAR_DEFINE_AUTO( vr_reach_lz, "0", 0, "internal: see vr_reach_lx" );
+static CVAR_DEFINE_AUTO( vr_reach_rx, "0", 0, "internal: the right touch point where the controller is (valid with vr_touch_flags 2), see vr_reach_lx" );
+static CVAR_DEFINE_AUTO( vr_reach_ry, "0", 0, "internal: see vr_reach_lx" );
+static CVAR_DEFINE_AUTO( vr_reach_rz, "0", 0, "internal: see vr_reach_lx" );
 static CVAR_DEFINE_AUTO( vr_touch_flags, "0", 0, "internal: 1/2 = the left/right touch point is valid, 4/8 = the left/right hand is free and grips, 16/32 = the left/right hand is free, 64 = the vr_melee_* point is valid, 128 = the vr_head_* values are valid (value only, set by the engine)" );
 static CVAR_DEFINE_AUTO( vr_touch_haptic, "0", 0, "internal: the game adds 1/2 for a buzz in the left/right hand when a touch pressed something, 4/8 for a soft pulse (a charger charging), 16/32 for a hard knock (a melee hit); taken and zeroed every frame (value only)" );
 // The head center relative to the player origin and where it looks, for
@@ -3246,7 +3252,9 @@ or for the right hand holding a weapon the end of its barrel, both from
 the drawn hands, so walls stop them. A hand is free when it holds
 nothing (no gun, ammo, grab point or ladder); a free hand charges at a
 health or HEV charger it rests on, and a free hand gripping can take
-hold of a wheel. Also plays the buzz the game asked for when a touch
+hold of a wheel, pick up an item or drag a crate. The same points at the
+controllers go into vr_reach_*: how far a free hand went past a crate's
+surface pushes it. Also plays the buzz the game asked for when a touch
 pressed something, the soft pulse of each charger tick and the knock of
 a melee hit. Also the end of the held weapon where the controller is,
 for physical melee (hlsdk's CCrowbar::VR_Melee), in vr_melee_*, and the
@@ -3258,6 +3266,7 @@ only: nothing is allocated.
 static void VR_PublishTouch( qboolean gun, float body_yaw )
 {
 	static convar_t *const points[2][3] = { { &vr_touch_lx, &vr_touch_ly, &vr_touch_lz }, { &vr_touch_rx, &vr_touch_ry, &vr_touch_rz } };
+	static convar_t *const reach[2][3] = { { &vr_reach_lx, &vr_reach_ly, &vr_reach_lz }, { &vr_reach_rx, &vr_reach_ry, &vr_reach_rz } };
 	int flags = 0, haptic = (int)vr_touch_haptic.value;
 
 	vr_touch_haptic.value = 0.0f;
@@ -3296,6 +3305,13 @@ static void VR_PublishTouch( qboolean gun, float body_yaw )
 		points[hand][1]->value = p[1] - cl.simorg[1];
 		points[hand][2]->value = p[2] - cl.simorg[2];
 		flags |= 1 << hand;
+
+		// the same point at the controller: a hand pushed into a crate stops
+		// at its surface, and how far the controller went past it pushes it
+		VectorAdd( vr.hand_tracked[hand], ofs, p );
+		reach[hand][0]->value = p[0] - cl.simorg[0];
+		reach[hand][1]->value = p[1] - cl.simorg[1];
+		reach[hand][2]->value = p[2] - cl.simorg[2];
 
 		VR_HandFingers( hand, &trigger, &squeeze );
 		if( free )
@@ -5117,6 +5133,9 @@ static void VR_Info_f( void )
 			FBitSet( (int)vr_touch_flags.value, 1 ) ? "" : "(none)", vr_touch_lx.value, vr_touch_ly.value, vr_touch_lz.value,
 			FBitSet( (int)vr_touch_flags.value, 2 ) ? "" : "(none)", vr_touch_rx.value, vr_touch_ry.value, vr_touch_rz.value,
 			FBitSet( (int)vr_touch_flags.value, 4 ) ? ", left grips free" : "", FBitSet( (int)vr_touch_flags.value, 8 ) ? ", right grips free" : "" );
+		if( FBitSet( (int)vr_touch_flags.value, 3 ))
+			Con_Printf( "VR: touch points at the controllers: left %.1f %.1f %.1f, right %.1f %.1f %.1f\n",
+				vr_reach_lx.value, vr_reach_ly.value, vr_reach_lz.value, vr_reach_rx.value, vr_reach_ry.value, vr_reach_rz.value );
 		if( FBitSet( (int)vr_touch_flags.value, 64 ))
 			Con_Printf( "VR: melee point (the weapon's end at the controller) %.1f %.1f %.1f from the player, moving %.2f m/s\n",
 				vr_melee_x.value, vr_melee_y.value, vr_melee_z.value, vr_melee_v.value );
@@ -5265,6 +5284,12 @@ void VR_Init( void )
 	Cvar_RegisterVariable( &vr_touch_rx );
 	Cvar_RegisterVariable( &vr_touch_ry );
 	Cvar_RegisterVariable( &vr_touch_rz );
+	Cvar_RegisterVariable( &vr_reach_lx );
+	Cvar_RegisterVariable( &vr_reach_ly );
+	Cvar_RegisterVariable( &vr_reach_lz );
+	Cvar_RegisterVariable( &vr_reach_rx );
+	Cvar_RegisterVariable( &vr_reach_ry );
+	Cvar_RegisterVariable( &vr_reach_rz );
 	Cvar_RegisterVariable( &vr_touch_flags );
 	Cvar_RegisterVariable( &vr_touch_haptic );
 	Cvar_RegisterVariable( &vr_head_x );
