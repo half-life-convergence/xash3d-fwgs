@@ -197,7 +197,8 @@ hands where the tracked hands are and adds them to this frame's scene
 valid/origin/angles are the hands as drawn (origin kept out of walls,
 angles in view convention); held is Half-Life's weapon model in the right
 hand, or NULL. pose is -1 for a hand posed by its fingers, else the
-animation of the weapon grab point it holds (VR_POSE_FIST: a closed hand).
+animation of the weapon grab point it holds (VR_POSE_FIST: a closed hand,
+VR_POSE_POINT: pointing, on a button's grip point).
 */
 void VR_AddHands( const qboolean valid[2], const vec3_t origin[2], const vec3_t angles[2], const model_t *held, const int pose[2] )
 {
@@ -234,6 +235,11 @@ void VR_AddHands( const qboolean valid[2], const vec3_t origin[2], const vec3_t 
 			seq = vrh.seq_hand >= 0 ? vrh.seq_hand : 0;
 			if( pose[hand] == VR_POSE_FIST )
 				squeeze = 1.0f;
+			else if( pose[hand] == VR_POSE_POINT )
+			{
+				squeeze = 1.0f; // pointing: the other fingers closed, the index out
+				trigger = 0.0f;
+			}
 		}
 
 		memset( ent, 0, sizeof( *ent ));

@@ -110,6 +110,7 @@ void VR_MenuDrawNotice( int vw, int vh, const char *text, int letters, float alp
 #define VR_MAX_WEAPON_BOXES 16
 #define VR_MAX_GRAB_POINTS  4
 #define VR_POSE_FIST        -2 // grab point pose missing from hands.mdl: closed "hand"
+#define VR_POSE_POINT       -3 // a fingertip on a button: "hand" closed, index finger out
 
 typedef struct
 {
