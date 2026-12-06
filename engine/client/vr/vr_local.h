@@ -48,6 +48,7 @@ qboolean VR_HeadlampZone( void ); // the left controller is beside the left temp
 qboolean VR_RightHandAim( vec3_t origin, vec3_t angles ); // the weapon hand in the world (grip position, aim angles in view convention), false if not tracked or vr_handweapon 0
 qboolean VR_HandAimPose( int hand, XrPosef *out ); // a hand's aim pose in the play space at this frame's display time, false if not tracked
 qboolean VR_HandPlayPosition( int hand, vec3_t out ); // a hand's grip position in the play space at this frame's display time, game units (VR_PlayPosition), false if not tracked
+void VR_RoomShift( const vec3_t box_move ); // the box moved without the head: the room scale gap takes it up
 void VR_PoseAhead( float distance, float drop, XrPosef *out ); // level, distance metres in front of where the head faces, drop metres below the eyes, facing the head
 qboolean VR_ShowingLoad( void ); // the loading panel is up or the eyes are fading in after it
 void VR_PoseForward( float distance, float drop, XrPosef *out ); // the same, along the play space's forward (where the body faces in the game) instead of the head's

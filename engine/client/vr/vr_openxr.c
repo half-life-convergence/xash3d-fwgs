@@ -2001,6 +2001,19 @@ void VR_RoomApplied( const usercmd_t *cmd )
 }
 
 /*
+VR_RoomShift
+
+The collision box moved by box_move (horizontal, world axes) without the
+head: the gap to the head takes it up, so the view stays put (vr_climb.c
+drawing the box into a ladder).
+*/
+void VR_RoomShift( const vec3_t box_move )
+{
+	vr.room_gap[0] -= box_move[0];
+	vr.room_gap[1] -= box_move[1];
+}
+
+/*
 VR_EyeView
 
 Places one eye in the game: the player's feet (predicted origin, no view

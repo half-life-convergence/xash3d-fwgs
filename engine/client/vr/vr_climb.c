@@ -60,6 +60,9 @@ GNU General Public License for more details.
 #define VR_MANTLE_CLEAR    2.0f  // the box bottom ends this far above the top
 #define VR_MANTLE_TIMEOUT  1.0f  // seconds: a mantle that hasn't finished by then is blocked, the hands hold on again
 #define VR_MANTLE_RETRY    6.0f  // after a blocked one, the head must come down this far below the mantle height first
+#define VR_CLIMB_PRESS_SPEED 64.0f // units a second the box is drawn into the ladder while climbing...
+#define VR_CLIMB_PRESS_OWED  4.0f  // ... with at most this much of it not yet seen to move the box
+#define VR_CLIMB_PRESS_LEAK  8.0f  // units a second of that forgotten (the box was blocked)
 
 static CVAR_DEFINE_AUTO( vr_ladders, "1", FCVAR_ARCHIVE, "climb ladders by gripping them hand over hand; 0 = the original ladders (walk onto one, move with the stick)" );
 
@@ -82,6 +85,11 @@ static struct
 	float    mantle_forward; // how far to carry it
 	float    mantle_done; // units carried forward so far
 	qboolean mantle_blocked; // the last one didn't finish: no new one until the head comes down a little
+	qboolean mantle_duck; // the way off only fits the ducked box: duck on the way
+
+	float    press_owed; // units the box was asked to move into the ladder and wasn't yet seen to
+	float    press_last; // the box's origin along the ladder's thin axis last command
+	qboolean press_valid; // press_last is set
 
 	qboolean jump_was_down;
 	float    climbed; // units moved by climbing since the last grab, for vr_info
@@ -101,6 +109,8 @@ static void VR_ClimbLetGo( void )
 	vrc.prev_valid = false;
 	vrc.mantle = false;
 	vrc.mantle_blocked = false;
+	vrc.press_valid = false;
+	vrc.press_owed = 0.0f;
 	VectorClear( vrc.carry );
 }
 
@@ -166,37 +176,76 @@ static qboolean VR_FindLadder( const vec3_t p, float reach, int *number, vec3_t 
 	return found;
 }
 
+// what VR_FindLanding needs from a trace of the player's standing box
+typedef struct
+{
+	qboolean startsolid;
+	float    fraction;
+	float    normal_z; // the hit surface's
+} vr_ledge_t;
+
+typedef vr_ledge_t (*vr_ledgetrace_t)( const vec3_t start, const vec3_t end );
+
 /*
 VR_LedgeTrace
 
 The player's box (the hull prediction uses now) moved from start to end
 through the world and solid entities, like pm_shared's PM_PlayerTrace.
 */
-static pmtrace_t VR_LedgeTrace( const vec3_t start, const vec3_t end )
+static vr_ledge_t VR_LedgeTraceHull( const vec3_t start, const vec3_t end, int usehull )
 {
-	return PM_PlayerTraceExt( clgame.pmove, (float *)start, (float *)end, PM_NORMAL,
+	int hull = clgame.pmove->usehull; // whatever pmove or the client DLL's traces left there
+	pmtrace_t tr;
+	vr_ledge_t out;
+
+	clgame.pmove->usehull = usehull;
+	tr = PM_PlayerTraceExt( clgame.pmove, (float *)start, (float *)end, PM_NORMAL,
 		clgame.pmove->numphysent, clgame.pmove->physents, -1, NULL );
+	clgame.pmove->usehull = hull;
+	out.startsolid = tr.startsolid;
+	out.fraction = tr.fraction;
+	out.normal_z = tr.plane.normal[2];
+	return out;
+}
+
+// with the player's box as prediction has it now (cl.local.usehull)
+static vr_ledge_t VR_LedgeTrace( const vec3_t start, const vec3_t end )
+{
+	return VR_LedgeTraceHull( start, end, cl.local.usehull );
+}
+
+// with the ducked box
+static vr_ledge_t VR_LedgeTraceDucked( const vec3_t start, const vec3_t end )
+{
+	return VR_LedgeTraceHull( start, end, 1 );
+}
+
+// the box bottom's height below its origin, standing or ducked
+static float VR_BottomOffset( qboolean ducked )
+{
+	return ducked ? -18.0f : -36.0f;
 }
 
 /*
 VR_FindLanding
 
-Somewhere to stand along dir (horizontal, unit length): the box is moved
-up or down to a box bottom lift_from..lift_to above where it is now (a
-step at a time, from the lowest), then forward up to reach units; the
-first place on the way with floor under it, at most VR_LANDING_DROP
-below, is a landing, if the box can go VR_LANDING_FOOTING further onto
-it. Gives the box bottom height to move to first and how far forward to
+Somewhere to stand along dir (horizontal, unit length) for the player's
+box at start (bottom_ofs from its origin to its bottom), traced with
+trace: the box is moved up or down to a box bottom lift_from..lift_to
+above where it is now (a step at a time, from the lowest), then forward
+up to reach units; the first place on the way with floor under it, at
+most VR_LANDING_DROP below, is a landing, if the box can go
+VR_LANDING_FOOTING further onto it, or onto it up to a wall (a narrow
+ledge at the top of a ladder). Gives the box bottom height to move to first and how far forward to
 go from there; false if there's nowhere (a ceiling, a wall, a drop).
 */
-static qboolean VR_FindLanding( const vec3_t dir, float lift_from, float lift_to, float reach, float *top, float *forward )
+static qboolean VR_FindLanding( vr_ledgetrace_t trace, const vec3_t start, float bottom_ofs, const vec3_t dir,
+	float lift_from, float lift_to, float reach, float *top, float *forward )
 {
-	float bottom_ofs = ( clgame.pmove->usehull == 1 ) ? -18.0f : -36.0f;
-	vec3_t start, up, ahead, p, below;
-	pmtrace_t tr;
+	vec3_t up, ahead, p, below;
+	vr_ledge_t tr;
 
-	VectorCopy( cl.simorg, start );
-	if( VR_LedgeTrace( start, start ).startsolid )
+	if( trace( start, start ).startsolid )
 		return false;
 
 	for( float lift = lift_from; lift <= lift_to; lift += VR_MANTLE_LIFT_STEP )
@@ -206,7 +255,7 @@ static qboolean VR_FindLanding( const vec3_t dir, float lift_from, float lift_to
 		VectorCopy( start, up );
 		up[2] += lift;
 
-		tr = VR_LedgeTrace( start, up );
+		tr = trace( start, up );
 		if( tr.startsolid || tr.fraction < 1.0f )
 		{
 			if( lift > 0.0f )
@@ -215,22 +264,36 @@ static qboolean VR_FindLanding( const vec3_t dir, float lift_from, float lift_to
 		}
 
 		VectorMA( up, reach, dir, ahead );
-		tr = VR_LedgeTrace( up, ahead );
+		tr = trace( up, ahead );
 		if( tr.startsolid )
 			continue;
 		avail = tr.fraction * reach;
 
-		for( float d = VR_MANTLE_LIFT_STEP; d + VR_LANDING_FOOTING <= avail; d += VR_MANTLE_LIFT_STEP )
+		for( float d = VR_MANTLE_LIFT_STEP; d <= avail; d += VR_MANTLE_LIFT_STEP )
 		{
 			VectorMA( up, d, dir, p );
 			VectorCopy( p, below );
 			below[2] -= VR_LANDING_DROP;
-			tr = VR_LedgeTrace( p, below );
-			if( tr.startsolid || tr.fraction >= 1.0f || tr.plane.normal[2] < 0.7f )
+			tr = trace( p, below );
+			if( tr.startsolid || tr.fraction >= 1.0f || tr.normal_z < 0.7f )
 				continue;
 
+			if( d + VR_LANDING_FOOTING > avail )
+			{
+				// a narrow ledge: fine if it goes on to a wall (the run ended on
+				// something, with floor still under the box there), not a lip over a drop
+				if( avail >= reach )
+					continue;
+				VectorMA( up, avail, dir, p );
+				VectorCopy( p, below );
+				below[2] -= VR_LANDING_DROP;
+				tr = trace( p, below );
+				if( tr.startsolid || tr.fraction >= 1.0f || tr.normal_z < 0.7f )
+					continue;
+			}
+
 			*top = up[2] + bottom_ofs;
-			*forward = d + VR_LANDING_FOOTING;
+			*forward = Q_min( d + VR_LANDING_FOOTING, avail );
 			return true;
 		}
 	}
@@ -240,16 +303,42 @@ static qboolean VR_FindLanding( const vec3_t dir, float lift_from, float lift_to
 
 // carries the player to a landing VR_FindLanding found: up or down to the
 // box bottom top, then forward along dir
-static void VR_StartMantle( const vec3_t dir, float top, float forward, const char *what )
+static void VR_StartMantle( const vec3_t dir, float top, float forward, qboolean duck, const char *what )
 {
 	VectorCopy( dir, vrc.mantle_dir );
 	vrc.mantle_top = top;
 	vrc.mantle_forward = forward;
 	vrc.mantle = true;
+	vrc.mantle_duck = duck;
 	vrc.mantle_start = host.realtime;
 	vrc.mantle_done = 0.0f;
-	Con_Reportf( "VR: %s ladder %d: box bottom to %.1f (ladder top %.1f), %.0f units toward %.0f degrees\n",
-		what, vrc.ladder, top, vrc.absmax[2], forward, RAD2DEG( atan2f( dir[1], dir[0] )));
+	Con_Reportf( "VR: %s ladder %d%s: box bottom to %.1f (ladder top %.1f), %.0f units toward %.0f degrees\n",
+		what, vrc.ladder, duck ? ", ducking" : "", top, vrc.absmax[2], forward, RAD2DEG( atan2f( dir[1], dir[0] )));
+}
+
+/*
+VR_LandingEitherHull
+
+VR_FindLanding from where the box is now, with the player's box as it is,
+then, if that finds nothing and the player is standing, with the ducked
+box (ducking in the air keeps the origin, so it's tried from the same
+one): many ladders lead into vents. lift is from the box bottom as it is.
+*/
+static qboolean VR_LandingEitherHull( const vec3_t dir, float lift_from, float lift_to, float reach, float *top, float *forward, qboolean *duck )
+{
+	qboolean ducked = cl.local.usehull == 1;
+	float shift = VR_BottomOffset( true ) - VR_BottomOffset( ducked ); // the ducked bottom above the current one
+
+	// a landing found with the ducked box needs the duck held all the way,
+	// even if the player is ducked already (they'd stand up in the air)
+	*duck = ducked;
+	if( VR_FindLanding( VR_LedgeTrace, cl.simorg, VR_BottomOffset( ducked ), dir, lift_from, lift_to, reach, top, forward ))
+		return true;
+	if( ducked || !VR_FindLanding( VR_LedgeTraceDucked, cl.simorg, VR_BottomOffset( true ), dir,
+		lift_from - shift, lift_to - shift, reach, top, forward ))
+		return false;
+	*duck = true;
+	return true;
 }
 
 /*
@@ -266,9 +355,10 @@ under a ceiling) or the move doesn't finish in time, the player hangs on.
 */
 static void VR_ClimbMantle( float head_yaw )
 {
-	float bottom = cl.simorg[2] + (( clgame.pmove->usehull == 1 ) ? -18.0f : -36.0f );
+	float bottom = cl.simorg[2] + VR_BottomOffset( cl.local.usehull == 1 );
 	vec3_t center, dirs[2];
 	float len, top, forward;
+	qboolean duck;
 	int i;
 
 	VectorAverage( vrc.absmin, vrc.absmax, center );
@@ -287,10 +377,10 @@ static void VR_ClimbMantle( float head_yaw )
 	for( i = 0; i < 2; i++ )
 	{
 		// from where the box is now: some ladders go on above their ledge
-		if( VR_FindLanding( dirs[i], 0.0f, Q_max( 0.0f, vrc.absmax[2] + VR_MANTLE_LIFT_MAX - bottom ),
-			VR_MANTLE_REACH, &top, &forward ))
+		if( VR_LandingEitherHull( dirs[i], 0.0f, Q_max( 0.0f, vrc.absmax[2] + VR_MANTLE_LIFT_MAX - bottom ),
+			VR_MANTLE_REACH, &top, &forward, &duck ))
 		{
-			VR_StartMantle( dirs[i], top, forward, "climbing over the top of" );
+			VR_StartMantle( dirs[i], top, forward, duck, "climbing over the top of" );
 			return;
 		}
 	}
@@ -315,6 +405,7 @@ static void VR_ClimbDismount( float head_yaw )
 {
 	vec3_t dirs[4], center, back;
 	float top, forward, len;
+	qboolean duck;
 
 	dirs[0][0] = cosf( DEG2RAD( head_yaw ));
 	dirs[0][1] = sinf( DEG2RAD( head_yaw ));
@@ -335,9 +426,9 @@ static void VR_ClimbDismount( float head_yaw )
 
 	for( int i = 0; i < 4; i++ )
 	{
-		if( VR_FindLanding( dirs[i], -VR_DISMOUNT_BELOW, VR_DISMOUNT_ABOVE, VR_DISMOUNT_REACH, &top, &forward ))
+		if( VR_LandingEitherHull( dirs[i], -VR_DISMOUNT_BELOW, VR_DISMOUNT_ABOVE, VR_DISMOUNT_REACH, &top, &forward, &duck ))
 		{
-			VR_StartMantle( dirs[i], top, forward, "stepping off" );
+			VR_StartMantle( dirs[i], top, forward, duck, "stepping off" );
 			return;
 		}
 	}
@@ -415,6 +506,8 @@ void VR_UpdateClimb( const qboolean valid[2], const vec3_t tracked[2], const vec
 			{
 				vrc.climbed = 0.0f;
 				vrc.mantle_blocked = false;
+				vrc.press_valid = false;
+				vrc.press_owed = 0.0f;
 			}
 			vrc.holding[hand] = true;
 			vrc.hand = hand; // the newest grip climbs
@@ -465,6 +558,57 @@ static void VR_ClimbSend( usercmd_t *cmd, const vec3_t move )
 }
 
 /*
+VR_ClimbPress
+
+While a hand holds on, draws the box into the ladder's volume up to its
+far face, as Half-Life's own ladders hold the player: many ladders run
+through hoops (a safety cage) or a hatch only that fits, while the
+hands hold on at arm's length. Only across the ladder's thin side, when
+the box is in front of it (not beside its end). The head stays where it
+is: what the box is seen to move toward the ladder goes into the room
+scale gap (VR_RoomShift), so the view doesn't slide; what's asked for
+but not seen (the box is blocked) is at most VR_CLIMB_PRESS_OWED, and
+leaks away.
+*/
+static void VR_ClimbPress( float dt, vec3_t move )
+{
+	int axis = ( vrc.absmax[0] - vrc.absmin[0] <= vrc.absmax[1] - vrc.absmin[1] ) ? 0 : 1, other = !axis;
+	float o = cl.simorg[axis], lo = vrc.absmin[axis], hi = vrc.absmax[axis];
+	float dir = ( o < ( lo + hi ) * 0.5f ) ? 1.0f : -1.0f;
+	float left = dir > 0.0f ? hi - ( o + 16.0f ) : ( o - 16.0f ) - lo; // to the far face
+	float step;
+
+	// credit what the box moved toward the ladder since the last command
+	if( vrc.press_valid )
+	{
+		float got = bound( 0.0f, ( o - vrc.press_last ) * dir, vrc.press_owed );
+
+		if( got > 0.0f )
+		{
+			vec3_t shift = { 0.0f, 0.0f, 0.0f };
+
+			shift[axis] = got * dir;
+			VR_RoomShift( shift );
+			vrc.press_owed -= got;
+		}
+	}
+	vrc.press_owed = Q_max( 0.0f, vrc.press_owed - VR_CLIMB_PRESS_LEAK * dt );
+	vrc.press_last = o;
+	vrc.press_valid = true;
+
+	// in front of the ladder, not beside its end
+	if( left <= 0.0f || cl.simorg[other] + 16.0f < vrc.absmin[other] || cl.simorg[other] - 16.0f > vrc.absmax[other] )
+		return;
+
+	step = Q_min( Q_min( VR_CLIMB_PRESS_SPEED * dt, left ), VR_CLIMB_PRESS_OWED - vrc.press_owed );
+	if( step <= 0.0f )
+		return;
+
+	move[axis] += step * dir;
+	vrc.press_owed += step;
+}
+
+/*
 VR_ClimbCommand
 
 From VR_CreateMove, every command: tells pm_shared whether walking onto a
@@ -505,7 +649,12 @@ void VR_ClimbCommand( usercmd_t *cmd, float stick )
 	if( vrc.mantle )
 	{
 		float step = VR_MANTLE_SPEED * dt;
-		float bottom = cl.simorg[2] + (( cl.local.usehull == 1 ) ? -18.0f : -36.0f );
+		float bottom = cl.simorg[2] + VR_BottomOffset( cl.local.usehull == 1 );
+
+		// into a vent: ducking in the air is instant and keeps the origin, and
+		// on the ledge the game keeps the player ducked while standing won't fit
+		if( vrc.mantle_duck )
+			SetBits( cmd->buttons, IN_DUCK );
 
 		if( bottom < vrc.mantle_top )
 			move[2] = Q_min( step, vrc.mantle_top - bottom );
@@ -549,6 +698,8 @@ void VR_ClimbCommand( usercmd_t *cmd, float stick )
 		// the stick climbs too, but never takes the hand far past the ladder's top
 		if( stick < 0.0f || vrc.hand_z < vrc.absmax[2] + VR_CLIMB_STICK_OVER )
 			move[2] += stick * VR_CLIMB_STICK * dt;
+
+		VR_ClimbPress( dt, move );
 	}
 	else
 	{
