@@ -98,6 +98,7 @@ typedef struct ref_overview_s
 #define RF_WORLD_VIEWMODEL	(1<<7)		// the viewmodel is placed in the world (VR hand): normal depth range, no squeezing in front of walls
 #define RF_VIEWMODEL_NOARMS	(1<<8)		// leave out the viewmodel meshes marked STUDIO_NF_VR_ARM (VR hand holds the weapon)
 #define RF_VIEWMODEL_TWOSIDED	(1<<9)		// no back-face culling on the viewmodel (VR: the weapon can be turned around)
+#define RF_ENTITY_OUTLINE	(1<<10)		// the studio entity numbered outline_entity is drawn with a glowing HUD-orange outline (VR: the pickup a hand is locked on to)
 
 // intermediate struct for viewpass (or just a single frame)
 typedef struct ref_viewpass_s
@@ -112,6 +113,9 @@ typedef struct ref_viewpass_s
 	// only valid with RF_ASYMMETRIC_FOV, kept last so code built against the
 	// older struct still reads the fields above correctly
 	float		fov_tan[4];	// tangents of the left, right, down and up half-angles (left and down negative)
+
+	// only valid with RF_ENTITY_OUTLINE
+	int		outline_entity;	// entity index of the studio model to draw with a glowing outline (VR pickups)
 } ref_viewpass_t;
 
 #endif//REF_PARAMS_H

@@ -446,6 +446,8 @@ static CVAR_DEFINE_AUTO( vr_touch_haptic, "0", 0, "internal: the game adds 1/2 f
 // finger by a weight. Written by the game every server frame, values only.
 static CVAR_DEFINE_AUTO( vr_touchsnap, "1", FCVAR_ARCHIVE, "a hand holding a lever or wheel is drawn on its handle in a set pose, and a free hand near a button points its finger" );
 static CVAR_DEFINE_AUTO( vr_snap_flags, "0", 0, "internal: 4/8 = the left/right hand holds a lever or wheel: it goes to vr_snap_l*/r* (grip), facing vr_snap_*f* with up vr_snap_*u*; 1/2 = the left/right hand is near a button and points its finger by vr_snap_lw/rw (value only, set by the game)" );
+static CVAR_DEFINE_AUTO( vr_pick_target, "0", 0, "internal: entity index of the pickup a free hand is locked on to (value only, set by the game; 0 = none)" );
+static CVAR_DEFINE_AUTO( vr_pickoutline, "1", FCVAR_ARCHIVE, "draw a glowing outline on the pickup a hand is locked on to" );
 static CVAR_DEFINE_AUTO( vr_snap_lw, "0", 0, "internal: see vr_snap_flags" );
 static CVAR_DEFINE_AUTO( vr_snap_rw, "0", 0, "internal: see vr_snap_flags" );
 static CVAR_DEFINE_AUTO( vr_snap_lx, "0", 0, "internal: see vr_snap_flags" );
@@ -4026,6 +4028,13 @@ static int VR_RenderEyesTimed( const ref_viewpass_t *rvp )
 			SetBits( eye_rvp.flags, VR_ViewmodelFlags( ));
 			if( stepped )
 				SetBits( eye_rvp.flags, RF_REPEAT_PASS );
+			// the pickup a hand is locked on to glows (the game picks it: vr_pick_target)
+			eye_rvp.outline_entity = 0;
+			if( vr_pickoutline.value && vr_pick_target.value >= 1.0f )
+			{
+				SetBits( eye_rvp.flags, RF_ENTITY_OUTLINE );
+				eye_rvp.outline_entity = (int)vr_pick_target.value;
+			}
 
 			VR_EyeView( rvp, &vr.views[eye].pose, head, eye_rvp.vieworigin, eye_rvp.viewangles );
 			if( eye == 0 )
@@ -5505,6 +5514,8 @@ void VR_Init( void )
 	Cvar_RegisterVariable( &vr_touch_flags );
 	Cvar_RegisterVariable( &vr_touch_haptic );
 	Cvar_RegisterVariable( &vr_touchsnap );
+	Cvar_RegisterVariable( &vr_pick_target );
+	Cvar_RegisterVariable( &vr_pickoutline );
 	Cvar_RegisterVariable( &vr_snap_flags );
 	Cvar_RegisterVariable( &vr_snap_lx );
 	Cvar_RegisterVariable( &vr_snap_ly );

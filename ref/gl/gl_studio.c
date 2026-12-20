@@ -1972,6 +1972,8 @@ R_StudioDrawPoints
 
 ===============
 */
+static qboolean g_studio_outline_pass; // R_StudioRenderModel is drawing the VR outline shell
+
 static void R_StudioDrawPoints( void )
 {
 	float		shellscale = 0.0f;
@@ -2113,6 +2115,13 @@ static void R_StudioDrawPoints( void )
 	// leaves out faces the desktop camera never saw, show the far side's inside
 	if( FBitSet( RI.rvp.flags, RF_VIEWMODEL_TWOSIDED ) && RI.currententity == tr.viewent )
 		GL_Cull( GL_NONE );
+
+	// VR outline: only the far side of the inflated shell, so it shows round the silhouette
+	if( g_studio_outline_pass )
+	{
+		GL_Cull( GL_BACK );
+		pglColor4ub( RI.currententity->curstate.rendercolor.r, RI.currententity->curstate.rendercolor.g, RI.currententity->curstate.rendercolor.b, 255 );
+	}
 
 	for( int j = 0; j < m_pSubModel->nummesh; j++ )
 	{
@@ -2873,6 +2882,42 @@ static void R_StudioRenderModel( void )
 		RI.currententity->curstate.renderfx = kRenderFxGlowShell;
 
 		R_StudioRenderFinal( );
+	}
+	else if( FBitSet( RI.rvp.flags, RF_ENTITY_OUTLINE ) && RI.currententity->index == RI.rvp.outline_entity && !RI.currententity->player )
+	{
+		// VR: the pickup a hand is locked on to. The model, then two flat
+		// additive shells pushed out along its normals with only their far
+		// faces drawn: a bright thin one and a dim wide one for the glow.
+		// HUD orange, like the weapon selection and the menus.
+		static const struct { int amt; float level; } shells[2] = { { 255, 0.28f }, { 120, 1.0f } };
+		entity_state_t *st = &RI.currententity->curstate;
+		int oldfx = st->renderfx, oldamt = st->renderamt;
+		color24 oldcolor = st->rendercolor;
+		float pulse = 0.8f + 0.2f * sinf( gp_cl->time * 6.0f );
+
+		R_StudioRenderFinal( );
+
+		R_StudioSetForceFaceFlags( STUDIO_NF_CHROME );
+		GL_Bind( XASH_TEXTURE0, tr.whiteTexture );
+		g_studio_outline_pass = true;
+		st->renderfx = kRenderFxGlowShell;
+
+		for( int i = 0; i < 2; i++ )
+		{
+			float level = shells[i].level * pulse;
+
+			st->renderamt = shells[i].amt;
+			st->rendercolor.r = (byte)( 255.0f * level );
+			st->rendercolor.g = (byte)( 160.0f * level );
+			st->rendercolor.b = 0;
+			R_StudioRenderFinal( );
+		}
+
+		g_studio_outline_pass = false;
+		GL_Cull( GL_FRONT );
+		st->renderfx = oldfx;
+		st->renderamt = oldamt;
+		st->rendercolor = oldcolor;
 	}
 	else
 	{
