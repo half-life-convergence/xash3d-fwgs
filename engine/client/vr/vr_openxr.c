@@ -3433,7 +3433,7 @@ static void VR_PublishTouch( qboolean gun, float body_yaw )
 	vr_melee_v.value = 0.0f;
 	if( gun && vr_melee.value && cls.state == ca_active && !VR_ClimbHolding( VR_HAND_RIGHT ))
 	{
-		vec3_t ofs, local;
+		vec3_t ofs, local, rel;
 		float s = sinf( DEG2RAD( body_yaw )), c = cosf( DEG2RAD( body_yaw ));
 
 		VR_MuzzleOffset( vr.hand_angles[VR_HAND_RIGHT], ofs );
@@ -3444,9 +3444,15 @@ static void VR_PublishTouch( qboolean gun, float body_yaw )
 		vr_melee_z.value = ofs[2];
 		flags |= 64;
 
-		local[0] = ofs[0] * c + ofs[1] * s;
-		local[1] = ofs[1] * c - ofs[0] * s;
-		local[2] = ofs[2];
+		// the speed is measured against the head, not the body's origin: ducking
+		// (the crouch flick), mantling, stairs and moving shift the origin under
+		// a hand that isn't swinging, and that made a swing that swished
+		rel[0] = ofs[0] + cl.simorg[0] - vr.head_origin[0];
+		rel[1] = ofs[1] + cl.simorg[1] - vr.head_origin[1];
+		rel[2] = ofs[2] + cl.simorg[2] - vr.head_origin[2];
+		local[0] = rel[0] * c + rel[1] * s;
+		local[1] = rel[1] * c - rel[0] * s;
+		local[2] = rel[2];
 		if( vr.melee_prev_valid && vr.frame_step_valid && vr.frame_step > 0.0 )
 			vr_melee_v.value = VectorDistance( local, vr.melee_prev ) / ( vr.frame_step * Q_max( 1.0f, vr_worldscale.value ));
 		VectorCopy( local, vr.melee_prev );

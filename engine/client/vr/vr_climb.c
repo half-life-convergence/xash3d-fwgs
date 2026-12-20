@@ -117,9 +117,45 @@ static struct
 	qboolean jump_was_down;
 	float    climbed; // units moved by climbing since the last grab, for vr_info
 	float    hand_z; // the climbing hand's height in the world, last frame
+	float    stick_climbed; // units the stick has climbed since the last rung sound
 } vrc;
 
 static void VR_LadderSurvey_f( void );
+
+/*
+Rung sounds
+
+The ladder's own step sound (player/pl_ladder1-4) plays once for each grab of
+a rung, hand over hand, like Half-Life: Alyx; PM_UpdateStepSound can't, since
+a hanging player has no velocity. Climbing with the stick takes no grabs, so
+it sounds one every VR_RUNG_SPACING units climbed instead. Registered with
+the map's sounds (VR_ClimbLoadSounds), never loaded while playing.
+*/
+#define VR_RUNG_SPACING 16.0f // units a stick climb covers per rung sound
+#define VR_RUNG_VOLUME  0.45f
+
+static sound_t vr_rung_sounds[4];
+static int     vr_rung_last = -1;
+
+void VR_ClimbLoadSounds( void )
+{
+	static const char *names[4] = { "player/pl_ladder1.wav", "player/pl_ladder2.wav", "player/pl_ladder3.wav", "player/pl_ladder4.wav" };
+
+	for( int i = 0; i < 4; i++ )
+		vr_rung_sounds[i] = S_RegisterSound( names[i] );
+}
+
+// one rung sound at a point, never the same one twice in a row
+static void VR_RungSound( const vec3_t at )
+{
+	int i = COM_RandomLong( 0, 3 );
+
+	if( i == vr_rung_last )
+		i = ( i + 1 ) & 3;
+	vr_rung_last = i;
+	if( vr_rung_sounds[i] >= 0 )
+		S_StartSound( at, 0, CHAN_BODY, vr_rung_sounds[i], VR_RUNG_VOLUME, ATTN_NORM, PITCH_NORM, 0 );
+}
 
 void VR_ClimbInit( void )
 {
@@ -930,6 +966,8 @@ void VR_UpdateClimb( const qboolean valid[2], const vec3_t tracked[2], const vec
 			VectorCopy( mins, vrc.absmin );
 			VectorCopy( maxs, vrc.absmax );
 			VR_HapticPlay( hand, VR_HAP_GRAB, 1.0f );
+			VR_RungSound( drawn[hand] );
+			vrc.stick_climbed = 0.0f;
 
 			if( fresh )
 			{
@@ -1196,7 +1234,17 @@ void VR_ClimbCommand( usercmd_t *cmd, float stick )
 
 		// the stick climbs too, but never takes the hand far past the ladder's top
 		if( stick < 0.0f || vrc.hand_z < vrc.absmax[2] + VR_CLIMB_STICK_OVER )
+		{
 			move[2] += stick * VR_CLIMB_STICK * dt;
+
+			// no grabs when the stick climbs: a rung sound for each stretch of it
+			vrc.stick_climbed += fabsf( stick * VR_CLIMB_STICK * dt );
+			if( vrc.stick_climbed >= VR_RUNG_SPACING )
+			{
+				vrc.stick_climbed = 0.0f;
+				VR_RungSound( cl.simorg );
+			}
+		}
 
 		VR_ClimbPress( dt, move );
 	}

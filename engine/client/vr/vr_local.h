@@ -179,6 +179,7 @@ void VR_SetHandPoint( int hand, float weight ); // a free hand near a button poi
 void VR_ReloadInfo( void );        // for vr_info
 
 // vr_climb.c: ladders climbed hand over hand
+void VR_ClimbLoadSounds( void );   // the rung sounds, with the map's sounds, from VR_LoadModels
 void VR_ClimbInit( void );          // registers its cvar, from VR_Init
 void VR_UpdateClimb( const qboolean valid[2], const vec3_t tracked[2], const vec3_t drawn[2], const vec3_t head, float head_yaw, qboolean left_busy ); // from VR_UpdateHands, after both hands are placed
 void VR_ClimbCommand( usercmd_t *cmd, float stick ); // from VR_CreateMove: the ladder flags and the climb; stick is the move stick's forward push

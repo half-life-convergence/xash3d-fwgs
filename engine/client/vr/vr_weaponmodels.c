@@ -367,6 +367,7 @@ void VR_LoadModels( void )
 	VR_LoadHandModel( );
 	VR_ResolveGrabPoses( );
 	VR_LoadReloadModels( );
+	VR_ClimbLoadSounds( );
 	VR_LoadMenuAssets( );
 }
 
