@@ -70,6 +70,13 @@ GNU General Public License for more details.
 #define VR_VAULT_MIN       20.0f // mantling onto an obstacle: its top at least this far above the box bottom (lower is a step, walked up)...
 #define VR_VAULT_MAX       56.0f // ... and at most this far (about waist to chest height)
 #define VR_VAULT_REACH     32.0f // ... and within this far ahead
+#define VR_HANG_GAP        1.0f  // beside a ladder's end, the box this far from it
+#define VR_HANG_OUT        8.0f  // where the box doesn't fit beside a ladder, it's tried this much further out
+#define VR_HANG_STEP       8.0f  // the heights tried along a ladder
+#define VR_HANG_HEAD       64.0f // the head above the box bottom, standing
+#define VR_EXIT_MAX        8     // exit points kept per ladder side (besides the one over the top)
+#define VR_EXIT_CAPTURE    16.0f // letting go this far above or below an exit's heights still takes it
+#define VR_EXIT_MERGE      20.0f // landings this close in height (VR_LANDING_DROP), the same way, are one exit
 
 static CVAR_DEFINE_AUTO( vr_mantle, "1", FCVAR_ARCHIVE, "standing in front of a crate or another low obstacle, the right stick pushed up climbs onto it" );
 static CVAR_DEFINE_AUTO( vr_ladders, "1", FCVAR_ARCHIVE, "climb ladders by gripping them hand over hand; 0 = the original ladders (walk onto one, move with the stick)" );
@@ -234,6 +241,12 @@ static vr_ledge_t VR_LedgeTrace( const vec3_t start, const vec3_t end )
 	return VR_LedgeTraceHull( start, end, cl.local.usehull );
 }
 
+// with the standing box
+static vr_ledge_t VR_LedgeTraceStanding( const vec3_t start, const vec3_t end )
+{
+	return VR_LedgeTraceHull( start, end, 0 );
+}
+
 // with the ducked box
 static vr_ledge_t VR_LedgeTraceDucked( const vec3_t start, const vec3_t end )
 {
@@ -361,6 +374,232 @@ static qboolean VR_LandingEitherHull( const vec3_t dir, float lift_from, float l
 	return true;
 }
 
+// with the standing box, then the ducked one (many ladders lead into vents),
+// both from origin; stand_ofs is the standing box bottom's offset from it
+static qboolean VR_LandingStandingOrDucked( vr_ledgetrace_t stand, vr_ledgetrace_t ducked, const vec3_t origin, float stand_ofs,
+	const vec3_t dir, float lift_from, float lift_to, float reach, float *top, float *forward, qboolean *duck )
+{
+	float shift = VR_BottomOffset( true ) - stand_ofs;
+
+	*duck = false;
+	if( VR_FindLanding( stand, origin, stand_ofs, dir, lift_from, lift_to, reach, top, forward ))
+		return true;
+	if( !VR_FindLanding( ducked, origin, VR_BottomOffset( true ), dir, lift_from - shift, lift_to - shift, reach, top, forward ))
+		return false;
+	*duck = true;
+	return true;
+}
+
+/*
+VR_HangFit
+
+Where the box hangs on one side of a ladder (axis, sign: the side's
+outward direction) with its bottom at b, h being the box's half height:
+across the ladder's thin side, drawn in up to the far face like
+VR_ClimbPress, or as far as it fits; at its ends, just beside it. Where
+neither fits (a ladder in the corner of a round manhole), further out or
+off to one side, within the arm's reach, as a player would hang. False
+if it fits nowhere there.
+*/
+static qboolean VR_HangFit( vr_ledgetrace_t trace, float h, const vec3_t mins, const vec3_t maxs, int axis, int sign, float b, vec3_t p )
+{
+	static const float aside[] = { 0.0f, 4.0f, -4.0f, 8.0f, -8.0f, 12.0f, -12.0f, 16.0f, -16.0f };
+	int thin = ( maxs[0] - mins[0] <= maxs[1] - mins[1] ) ? 0 : 1, other = !axis;
+	float beside = sign > 0 ? maxs[axis] + 16.0f + VR_HANG_GAP : mins[axis] - 16.0f - VR_HANG_GAP;
+	float in = axis == thin ? maxs[axis] - mins[axis] + VR_HANG_GAP : 0.0f;
+	vec3_t center;
+
+	VectorAverage( mins, maxs, center );
+	VectorCopy( center, p );
+	p[2] = b + h;
+	for( int a = 0; a < ARRAYSIZE( aside ); a++ )
+	{
+		p[other] = center[other] + aside[a];
+		for( float back = in; back >= -VR_HANG_OUT; back -= 1.0f )
+		{
+			p[axis] = beside - sign * back;
+			if( !trace( p, p ).startsolid )
+				return true;
+		}
+	}
+	p[other] = center[other];
+	p[axis] = beside;
+	return false;
+}
+
+/*
+Exit points
+
+Half-Life: Alyx's ladders have fixed places to get off, so the player always
+ends up in the right one. Here they're worked out from the map: for one side
+of a ladder, the box is hung where it hangs while climbing (VR_HangFit) at
+every height along it, and from each the searches for a way off run in a
+fixed order that doesn't depend on where the head faces or where the body
+is (away from the ladder, along it both ways, into it; over the top: into it
+first). A landing found at several heights, the same way, is one exit with
+the heights it works from; letting go within VR_EXIT_CAPTURE of them takes
+it, to the same place every time. The way over the top is one more exit.
+The scan is one height a frame while a hand holds on (VR_ExitsStep), a few
+dozen box traces each, so no frame stalls; a table that hasn't reached
+the player's height yet isn't used, and the old search from the body's
+place (VR_ClimbMantle, VR_ClimbDismount) does it, as it does for a ladder
+where the scan finds nothing. The survey shows the same table
+(vr_ladder_survey <entity>).
+*/
+typedef struct
+{
+	vec3_t   dir; // horizontal, unit length
+	float    top; // the box bottom to rise to
+	float    forward; // then this far along dir, from where the box hung
+	vec3_t   dest; // where the box's origin ends up (x, y)
+	qboolean duck; // only the ducked box fits
+	float    lo, hi; // the box bottoms it was found from
+} vr_exit_t;
+
+typedef struct
+{
+	qboolean active; // started
+	qboolean done; // every height scanned
+	int      ladder, servercount; // what it was made for
+	vec3_t   mins, maxs; // the ladder
+	int      axis, sign; // the side
+	float    next; // the next box bottom to scan
+	qboolean has_top;
+	vr_exit_t top; // over the top of the ladder
+	vr_exit_t side[VR_EXIT_MAX]; // getting off partway (the floor too)
+	int      sides;
+	float    step_ms; // the slowest step so far, for vr_info
+} vr_exits_t;
+
+static vr_exits_t vrx;
+
+static void VR_ExitsStart( vr_exits_t *x, const vec3_t mins, const vec3_t maxs, int axis, int sign )
+{
+	memset( x, 0, sizeof( *x ));
+	VectorCopy( mins, x->mins );
+	VectorCopy( maxs, x->maxs );
+	x->axis = axis;
+	x->sign = sign;
+	x->next = mins[2] - 16.0f; // as low as the survey starts
+	x->active = true;
+}
+
+// the exit's fixed direction: 0 away from the ladder, 1 and 2 along it, 3 into it
+static void VR_ExitDir( const vr_exits_t *x, int d, vec3_t dir )
+{
+	VectorClear( dir );
+	if( d == 0 || d == 3 )
+		dir[x->axis] = d == 0 ? (float)x->sign : (float)-x->sign;
+	else dir[!x->axis] = d == 1 ? 1.0f : -1.0f;
+}
+
+static void VR_ExitSet( vr_exit_t *e, const vec3_t p, const vec3_t dir, float top, float forward, qboolean duck, float b )
+{
+	VectorCopy( dir, e->dir );
+	e->top = top;
+	e->forward = forward;
+	e->dest[0] = p[0] + dir[0] * forward;
+	e->dest[1] = p[1] + dir[1] * forward;
+	e->dest[2] = 0.0f;
+	e->duck = duck;
+	e->lo = e->hi = b;
+}
+
+/*
+VR_ExitsStep
+
+Scans one more height of x's side with the standing box (h is its half
+height) and, where the way off needs it, the ducked one. True when
+every height is done.
+*/
+static qboolean VR_ExitsStep( vr_exits_t *x, vr_ledgetrace_t stand, vr_ledgetrace_t ducked, float h )
+{
+	static const int top_order[4] = { 3, 1, 2, 0 }; // over the top: into the ladder first
+	static const int side_order[4] = { 0, 1, 2, 3 }; // letting go: away from it first
+	vec3_t p, dir;
+	float b = x->next, top, forward;
+	qboolean duck;
+
+	if( x->done )
+		return true;
+	if( b > x->maxs[2] )
+	{
+		x->done = true;
+		return true;
+	}
+	x->next += VR_HANG_STEP;
+
+	if( !VR_HangFit( stand, h, x->mins, x->maxs, x->axis, x->sign, b, p ))
+		return false;
+
+	if( !x->has_top && b + VR_HANG_HEAD > x->maxs[2] + VR_MANTLE_HEAD )
+	{
+		for( int i = 0; i < 4; i++ )
+		{
+			VR_ExitDir( x, top_order[i], dir );
+			if( VR_LandingStandingOrDucked( stand, ducked, p, -h, dir, 0.0f, Q_max( 0.0f, x->maxs[2] + VR_MANTLE_LIFT_MAX - b ),
+				VR_MANTLE_REACH, &top, &forward, &duck ))
+			{
+				VR_ExitSet( &x->top, p, dir, top, forward, duck, b );
+				x->has_top = true;
+				break;
+			}
+		}
+	}
+
+	for( int i = 0; i < 4; i++ )
+	{
+		VR_ExitDir( x, side_order[i], dir );
+		if( !VR_LandingStandingOrDucked( stand, ducked, p, -h, dir, -VR_DISMOUNT_BELOW, VR_DISMOUNT_ABOVE,
+			VR_DISMOUNT_REACH, &top, &forward, &duck ))
+			continue;
+
+		// the landing the last height found, the same way: one exit
+		for( int j = 0; j < x->sides; j++ )
+		{
+			vr_exit_t *e = &x->side[j];
+
+			if( DotProduct( e->dir, dir ) > 0.99f && fabsf( e->top - top ) <= VR_EXIT_MERGE && b - e->hi <= 2.0f * VR_HANG_STEP )
+			{
+				e->hi = b;
+				return false;
+			}
+		}
+		if( x->sides < VR_EXIT_MAX )
+			VR_ExitSet( &x->side[x->sides++], p, dir, top, forward, duck, b );
+		break; // one way per height
+	}
+
+	return false;
+}
+
+// the exits cover the box bottom b (what's scanned reaches VR_EXIT_CAPTURE above it)
+static qboolean VR_ExitsKnown( const vr_exits_t *x, float b )
+{
+	return x->active && ( x->done || x->next > b + VR_EXIT_CAPTURE );
+}
+
+// the exit the box bottom b takes when it lets go: the one whose heights are nearest, within VR_EXIT_CAPTURE
+static const vr_exit_t *VR_ExitsPick( const vr_exits_t *x, float b )
+{
+	const vr_exit_t *best = NULL;
+	float best_d = VR_EXIT_CAPTURE + 0.01f;
+
+	for( int i = 0; i < x->sides; i++ )
+	{
+		const vr_exit_t *e = &x->side[i];
+		float d = b < e->lo ? e->lo - b : ( b > e->hi ? b - e->hi : 0.0f );
+
+		if( d < best_d )
+		{
+			best_d = d;
+			best = e;
+		}
+	}
+
+	return best;
+}
+
 /*
 VR_StartVault
 
@@ -450,6 +689,22 @@ qboolean VR_StartVault( float yaw )
 	return false;
 }
 
+// carries the player to an exit point: up to its height, then to the place
+// it was found at (along its direction from wherever the body hangs)
+static void VR_StartExit( const vr_exit_t *e, const char *what )
+{
+	float f = ( e->dest[0] - cl.simorg[0] ) * e->dir[0] + ( e->dest[1] - cl.simorg[1] ) * e->dir[1];
+
+	VR_StartMantle( e->dir, e->top, bound( e->forward - 12.0f, f, e->forward + 12.0f ), e->duck, what );
+}
+
+// the exits belong to the ladder held now, on the side the player is on, in this map
+static qboolean VR_ExitsCurrent( void )
+{
+	return vrx.active && vrx.ladder == vrc.ladder && vrx.servercount == cl.servercount
+		&& VectorCompare( vrx.mins, vrc.absmin ) && VectorCompare( vrx.maxs, vrc.absmax );
+}
+
 /*
 VR_ClimbMantle
 
@@ -469,6 +724,13 @@ static void VR_ClimbMantle( float head_yaw )
 	float len, top, forward;
 	qboolean duck;
 	int i;
+
+	// the ladder's own way over the top, the same every time
+	if( VR_ExitsCurrent( ) && vrx.has_top )
+	{
+		VR_StartExit( &vrx.top, "climbing over the top of" );
+		return;
+	}
 
 	VectorAverage( vrc.absmin, vrc.absmax, center );
 	dirs[0][0] = center[0] - cl.simorg[0];
@@ -515,6 +777,23 @@ static void VR_ClimbDismount( float head_yaw )
 	vec3_t dirs[4], center, back;
 	float top, forward, len;
 	qboolean duck;
+
+	// the ladder's exit points, once the scan has reached the player's height:
+	// the nearest one, or the drop if none is near
+	if( VR_ExitsCurrent( ) && ( vrx.sides || vrx.has_top ))
+	{
+		float b = cl.simorg[2] - 36.0f; // the standing box bottom, whatever the player's box is now
+
+		if( VR_ExitsKnown( &vrx, b ))
+		{
+			const vr_exit_t *e = VR_ExitsPick( &vrx, b );
+
+			if( e )
+				VR_StartExit( e, "stepping off" );
+			else Con_Reportf( "VR: no exit point near box bottom %.1f of ladder %d, dropping\n", b, vrc.ladder );
+			return;
+		}
+	}
 
 	dirs[0][0] = cosf( DEG2RAD( head_yaw ));
 	dirs[0][1] = sinf( DEG2RAD( head_yaw ));
@@ -619,7 +898,9 @@ void VR_UpdateClimb( const qboolean valid[2], const vec3_t tracked[2], const vec
 			&& ( VR_FindLadder( drawn[hand], VR_LADDER_REACH, &number, mins, maxs )
 			|| VR_FindLadder( tracked[hand], VR_LADDER_REACH, &number, mins, maxs )))
 		{
-			if( vrc.hand < 0 )
+			qboolean fresh = vrc.hand < 0;
+
+			if( fresh )
 			{
 				vrc.climbed = 0.0f;
 				vrc.mantle_blocked = false;
@@ -634,6 +915,27 @@ void VR_UpdateClimb( const qboolean valid[2], const vec3_t tracked[2], const vec
 			VectorCopy( mins, vrc.absmin );
 			VectorCopy( maxs, vrc.absmax );
 			VR_HapticPlay( hand, VR_HAP_GRAB, 1.0f );
+
+			if( fresh )
+			{
+				// the side the player is on: where the box hangs, so which exits apply
+				vec3_t center;
+				float dx, dy;
+				int axis, sign;
+
+				VectorAverage( mins, maxs, center );
+				dx = ( cl.simorg[0] - center[0] ) / ( ( maxs[0] - mins[0] ) * 0.5f + 16.0f );
+				dy = ( cl.simorg[1] - center[1] ) / ( ( maxs[1] - mins[1] ) * 0.5f + 16.0f );
+				axis = fabsf( dx ) >= fabsf( dy ) ? 0 : 1;
+				sign = ( axis ? dy : dx ) >= 0.0f ? 1 : -1;
+
+				if( !VR_ExitsCurrent( ) || vrx.axis != axis || vrx.sign != sign )
+				{
+					VR_ExitsStart( &vrx, mins, maxs, axis, sign );
+					vrx.ladder = number;
+					vrx.servercount = cl.servercount;
+				}
+			}
 		}
 
 		if( squeeze >= VR_CLIMB_HOLD )
@@ -651,6 +953,15 @@ void VR_UpdateClimb( const qboolean valid[2], const vec3_t tracked[2], const vec
 	}
 
 	vrc.hand_z = Q_max( tracked[vrc.hand][2], drawn[vrc.hand][2] );
+
+	// the ladder's exit points, one height a frame
+	if( VR_ExitsCurrent( ) && !vrx.done )
+	{
+		double t = Sys_DoubleTime( );
+
+		VR_ExitsStep( &vrx, VR_LedgeTraceStanding, VR_LedgeTraceDucked, 36.0f );
+		vrx.step_ms = Q_max( vrx.step_ms, (float)(( Sys_DoubleTime( ) - t ) * 1000.0 ));
+	}
 
 	// pulled up far enough to see over the top: climb over it
 	if( vrc.mantle_blocked && head[2] < vrc.absmax[2] + VR_MANTLE_HEAD - VR_MANTLE_RETRY )
@@ -932,11 +1243,9 @@ across it and what each top search found.
 */
 #define VR_SURVEY_HEAD    64.0f // the head above the box bottom, standing
 #define VR_SURVEY_STEP    8.0f  // the heights tried along a column
-#define VR_SURVEY_GAP     1.0f  // beside a ladder's end, the box this far from it
 #define VR_SURVEY_ABOVE   24.0f // a landing this far above the column's floor is a way off, not the bottom
 #define VR_SURVEY_FLOOR   64.0f // the column's floor is looked for this far down
 #define VR_SURVEY_NEXT    16.0f // a ladder this close to another with a way off is left by grabbing that one
-#define VR_SURVEY_OUT     8.0f  // where the box doesn't fit beside a ladder, it's tried this much further out
 
 static vec3_t vr_survey_mins = { -16.0f, -16.0f, -36.0f };
 static vec3_t vr_survey_maxs = { 16.0f, 16.0f, 36.0f };
@@ -956,6 +1265,16 @@ static vr_ledge_t VR_SurveyTrace( const vec3_t start, const vec3_t end )
 	return out;
 }
 
+// the ducked box, from the same origin as the standing one
+static vr_ledge_t VR_SurveyTraceDucked( const vec3_t start, const vec3_t end )
+{
+	static vec3_t mins = { -16.0f, -16.0f, -18.0f }, maxs = { 16.0f, 16.0f, 18.0f };
+	trace_t tr = SV_Move( start, mins, maxs, end, MOVE_NOMONSTERS, NULL, false );
+	vr_ledge_t out = { tr.startsolid || tr.allsolid, tr.fraction, tr.plane.normal[2] };
+
+	return out;
+}
+
 static void VR_SurveyHull( float h )
 {
 	vr_survey_h = h;
@@ -963,40 +1282,10 @@ static void VR_SurveyHull( float h )
 	vr_survey_maxs[2] = h;
 }
 
-/*
-VR_SurveyFit
-
-Where the box hangs on one side of a ladder (axis, sign: the side's
-outward direction) with its bottom at b: across the ladder's thin side,
-drawn in up to the far face like VR_ClimbPress, or as far as it fits;
-at its ends, just beside it. Where neither fits (a ladder in the corner
-of a round manhole), further out or off to one side, within the arm's
-reach, as a player would hang. False if it fits nowhere there.
-*/
+// the survey's box: VR_HangFit with its trace and half height
 static qboolean VR_SurveyFit( const vec3_t mins, const vec3_t maxs, int axis, int sign, float b, vec3_t p )
 {
-	static const float aside[] = { 0.0f, 4.0f, -4.0f, 8.0f, -8.0f, 12.0f, -12.0f, 16.0f, -16.0f };
-	int thin = ( maxs[0] - mins[0] <= maxs[1] - mins[1] ) ? 0 : 1, other = !axis;
-	float beside = sign > 0 ? maxs[axis] + 16.0f + VR_SURVEY_GAP : mins[axis] - 16.0f - VR_SURVEY_GAP;
-	float in = axis == thin ? maxs[axis] - mins[axis] + VR_SURVEY_GAP : 0.0f;
-	vec3_t center;
-
-	VectorAverage( mins, maxs, center );
-	VectorCopy( center, p );
-	p[2] = b + vr_survey_h;
-	for( int a = 0; a < ARRAYSIZE( aside ); a++ )
-	{
-		p[other] = center[other] + aside[a];
-		for( float back = in; back >= -VR_SURVEY_OUT; back -= 1.0f )
-		{
-			p[axis] = beside - sign * back;
-			if( !VR_SurveyTrace( p, p ).startsolid )
-				return true;
-		}
-	}
-	p[other] = center[other];
-	p[axis] = beside;
-	return false;
+	return VR_HangFit( VR_SurveyTrace, vr_survey_h, mins, maxs, axis, sign, b, p );
 }
 
 typedef struct
@@ -1311,6 +1600,35 @@ static void VR_SurveyMovers( qboolean clear )
 }
 
 /*
+VR_SurveyExits
+
+vr_ladder_survey <entity number>: each side's exit points, as the climbing
+code works them out (VR_ExitsStep, run to the end here).
+*/
+static void VR_SurveyExits( const vec3_t mins, const vec3_t maxs )
+{
+	static const char *sides[4] = { "+x", "-x", "+y", "-y" };
+	static vr_exits_t x;
+
+	for( int k = 0; k < 4; k++ )
+	{
+		VR_ExitsStart( &x, mins, maxs, k / 2, ( k & 1 ) ? -1 : 1 );
+		while( !VR_ExitsStep( &x, VR_SurveyTrace, VR_SurveyTraceDucked, 36.0f ));
+
+		if( x.next <= mins[2] - 16.0f + VR_HANG_STEP && !x.has_top && !x.sides )
+			continue;
+
+		Con_Printf( "exits %s: %s%d off\n", sides[k], x.has_top ? "over the top, " : "", x.sides );
+		if( x.has_top )
+			Con_Printf( "  top: box bottom to %.0f, %.0f toward (%.0f %.0f)%s, found from %.0f\n", x.top.top, x.top.forward,
+				x.top.dir[0], x.top.dir[1], x.top.duck ? ", ducking" : "", x.top.lo );
+		for( int i = 0; i < x.sides; i++ )
+			Con_Printf( "  off %d: from box bottoms %.0f..%.0f, to %.0f, %.0f toward (%.0f %.0f)%s\n", i, x.side[i].lo, x.side[i].hi,
+				x.side[i].top, x.side[i].forward, x.side[i].dir[0], x.side[i].dir[1], x.side[i].duck ? ", ducking" : "" );
+	}
+}
+
+/*
 VR_SurveyLadder
 
 The survey of one ladder: the plainest way off that works (1 standing,
@@ -1429,6 +1747,8 @@ static void VR_LadderSurvey_f( void )
 
 		if( only )
 		{
+			VR_SurveyHull( 36.0f );
+			VR_SurveyExits( mins, maxs );
 			VR_SurveyHull( vr_survey_modes[bound( 0, explain, ARRAYSIZE( vr_survey_modes ) - 1 )].h );
 			VR_SurveyExplain( mins, maxs );
 			VR_SurveyHull( 36.0f );
@@ -1523,6 +1843,12 @@ void VR_ClimbInfo( void )
 			vrc.press_away > VR_CLIMB_PRESS_YIELD ? "pushed back from it (no longer drawn in)" : "drawn into it" );
 	else
 		Con_Printf( "VR: ladders: not holding one (last climb %.1f units)\n", vrc.climbed );
+
+	if( vrx.active )
+		Con_Printf( "VR: ladder exits: ladder %d, side %c%c: %s, %d off%s, %s, slowest step %.2f ms\n", vrx.ladder,
+			vrx.sign > 0 ? '+' : '-', vrx.axis ? 'y' : 'x', vrx.has_top ? "over the top" : "no way over", vrx.sides,
+			vrx.sides == 0 && vrx.done ? " (the search from the body is used)" : "",
+			vrx.done ? "all scanned" : "still scanning", vrx.step_ms );
 }
 
 #endif // XASH_OPENXR
