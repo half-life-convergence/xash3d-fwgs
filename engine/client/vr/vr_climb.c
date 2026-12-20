@@ -79,6 +79,7 @@ GNU General Public License for more details.
 #define VR_EXIT_MERGE      20.0f // landings this close in height (VR_LANDING_DROP), the same way, are one exit
 
 static CVAR_DEFINE_AUTO( vr_mantle, "1", FCVAR_ARCHIVE, "standing in front of a crate or another low obstacle, the right stick pushed up climbs onto it" );
+static CVAR_DEFINE_AUTO( vr_ladderexits, "1", FCVAR_ARCHIVE, "while holding a ladder, glowing pads on the floor where letting go would put you (0 = off)" );
 static CVAR_DEFINE_AUTO( vr_ladders, "1", FCVAR_ARCHIVE, "climb ladders by gripping them hand over hand; 0 = the original ladders (walk onto one, move with the stick)" );
 
 static struct
@@ -124,6 +125,7 @@ void VR_ClimbInit( void )
 {
 	Cvar_RegisterVariable( &vr_ladders );
 	Cvar_RegisterVariable( &vr_mantle );
+	Cvar_RegisterVariable( &vr_ladderexits );
 	Cmd_AddCommand( "vr_ladder_survey", VR_LadderSurvey_f, "developer check: lists the loaded map's ladders the climbing code finds no way off" );
 	vrc.hand = -1;
 }
@@ -452,6 +454,7 @@ typedef struct
 	float    top; // the box bottom to rise to
 	float    forward; // then this far along dir, from where the box hung
 	vec3_t   dest; // where the box's origin ends up (x, y)
+	float    floor; // the floor there, for the marker
 	qboolean duck; // only the ducked box fits
 	float    lo, hi; // the box bottoms it was found from
 } vr_exit_t;
@@ -493,8 +496,11 @@ static void VR_ExitDir( const vr_exits_t *x, int d, vec3_t dir )
 	else dir[!x->axis] = d == 1 ? 1.0f : -1.0f;
 }
 
-static void VR_ExitSet( vr_exit_t *e, const vec3_t p, const vec3_t dir, float top, float forward, qboolean duck, float b )
+static void VR_ExitSet( vr_exit_t *e, vr_ledgetrace_t trace, float h, const vec3_t p, const vec3_t dir, float top, float forward, qboolean duck, float b )
 {
+	vec3_t from, to;
+	vr_ledge_t tr;
+
 	VectorCopy( dir, e->dir );
 	e->top = top;
 	e->forward = forward;
@@ -503,6 +509,15 @@ static void VR_ExitSet( vr_exit_t *e, const vec3_t p, const vec3_t dir, float to
 	e->dest[2] = 0.0f;
 	e->duck = duck;
 	e->lo = e->hi = b;
+
+	// the floor under the landing: the box dropped from its landing height until it rests
+	from[0] = e->dest[0];
+	from[1] = e->dest[1];
+	from[2] = top + ( duck ? 18.0f : h );
+	VectorCopy( from, to );
+	to[2] -= VR_LANDING_DROP + 4.0f;
+	tr = trace( from, to );
+	e->floor = tr.startsolid || tr.fraction >= 1.0f ? top : top - ( VR_LANDING_DROP + 4.0f ) * tr.fraction;
 }
 
 /*
@@ -540,7 +555,7 @@ static qboolean VR_ExitsStep( vr_exits_t *x, vr_ledgetrace_t stand, vr_ledgetrac
 			if( VR_LandingStandingOrDucked( stand, ducked, p, -h, dir, 0.0f, Q_max( 0.0f, x->maxs[2] + VR_MANTLE_LIFT_MAX - b ),
 				VR_MANTLE_REACH, &top, &forward, &duck ))
 			{
-				VR_ExitSet( &x->top, p, dir, top, forward, duck, b );
+				VR_ExitSet( &x->top, duck ? ducked : stand, h, p, dir, top, forward, duck, b );
 				x->has_top = true;
 				break;
 			}
@@ -566,7 +581,7 @@ static qboolean VR_ExitsStep( vr_exits_t *x, vr_ledgetrace_t stand, vr_ledgetrac
 			}
 		}
 		if( x->sides < VR_EXIT_MAX )
-			VR_ExitSet( &x->side[x->sides++], p, dir, top, forward, duck, b );
+			VR_ExitSet( &x->side[x->sides++], duck ? ducked : stand, h, p, dir, top, forward, duck, b );
 		break; // one way per height
 	}
 
@@ -1817,6 +1832,78 @@ static void VR_LadderSurvey_f( void )
 
 	Con_Printf( "VR survey: %s done: %d ladders, %d with no way off (%d standing, %d ducked, %d onto another ladder, %d once something moves or breaks)\n",
 		sv.name, ladders, flagged, counts[0], counts[1], counts[2], counts[3] );
+}
+
+/*
+VR_DrawLadderExits
+
+While a hand holds a ladder, a glowing pad on the floor at each exit point
+within reach of the climb (VR_DrawTransparent's eye passes): flat additive
+HUD orange, a ring and a faint fill, pulsing like the pickup outline. The
+one letting go would take now is bright, the others fade with how far
+above or below their heights the player is (gone past 64 units).
+Depth tested, so walls hide them. vr_ladderexits 0 turns them off.
+*/
+#define VR_PAD_HALF   14.0f // half the pad's width: a little under the player's box
+#define VR_PAD_RING   1.6f  // the ring's width
+#define VR_PAD_LIFT   0.5f  // above the floor, so it doesn't z fight
+
+static void VR_DrawExitPad( const vr_exit_t *e, float alpha, float pulse )
+{
+	float x0 = e->dest[0] - VR_PAD_HALF, x1 = e->dest[0] + VR_PAD_HALF, y0 = e->dest[1] - VR_PAD_HALF, y1 = e->dest[1] + VR_PAD_HALF;
+	float z = e->floor + VR_PAD_LIFT, r = VR_PAD_RING;
+	int ring = (int)( 230.0f * alpha * pulse ), fill = (int)( 50.0f * alpha * pulse );
+	// the ring's four strips, then the fill inside them
+	const float q[5][4] =
+	{
+		{ x0, y0, x1, y0 + r }, { x0, y1 - r, x1, y1 }, { x0, y0 + r, x0 + r, y1 - r }, { x1 - r, y0 + r, x1, y1 - r },
+		{ x0 + r, y0 + r, x1 - r, y1 - r },
+	};
+
+	ref.dllFuncs.Begin( TRI_QUADS );
+	for( int i = 0; i < 5; i++ )
+	{
+		ref.dllFuncs.Color4ub( 255, 160, 0, i < 4 ? ring : fill );
+		ref.dllFuncs.Vertex3f( q[i][0], q[i][1], z );
+		ref.dllFuncs.Vertex3f( q[i][2], q[i][1], z );
+		ref.dllFuncs.Vertex3f( q[i][2], q[i][3], z );
+		ref.dllFuncs.Vertex3f( q[i][0], q[i][3], z );
+	}
+	ref.dllFuncs.End( );
+}
+
+void VR_DrawLadderExits( void )
+{
+	const vr_exit_t *pick;
+	float b = cl.simorg[2] - 36.0f, pulse = 0.8f + 0.2f * sinf( (float)cl.time * 6.0f );
+	int white;
+
+	if( !vr_ladderexits.value || vrc.hand < 0 || vrc.mantle || !VR_ExitsCurrent( ) || !( vrx.sides || vrx.has_top ))
+		return;
+	if( !( white = ref.dllFuncs.GL_FindTexture( REF_WHITE_TEXTURE )))
+		return;
+
+	pick = VR_ExitsKnown( &vrx, b ) ? VR_ExitsPick( &vrx, b ) : NULL;
+
+	ref.dllFuncs.GL_Bind( XASH_TEXTURE0, white );
+	ref.dllFuncs.TriRenderMode( kRenderTransAdd );
+	ref.dllFuncs.CullFace( TRI_NONE );
+
+	for( int i = -1; i < vrx.sides; i++ )
+	{
+		const vr_exit_t *e = i < 0 ? &vrx.top : &vrx.side[i];
+		float d = b < e->lo ? e->lo - b : ( b > e->hi ? b - e->hi : 0.0f ), alpha;
+
+		if( i < 0 && !vrx.has_top )
+			continue;
+
+		alpha = e == pick ? 1.0f : 0.45f * bound( 0.0f, 1.0f - ( d - VR_EXIT_CAPTURE ) / 48.0f, 1.0f );
+		if( alpha > 0.01f )
+			VR_DrawExitPad( e, alpha, pulse );
+	}
+
+	ref.dllFuncs.CullFace( TRI_FRONT );
+	ref.dllFuncs.TriRenderMode( kRenderNormal );
 }
 
 void VR_ClimbInfo( void )

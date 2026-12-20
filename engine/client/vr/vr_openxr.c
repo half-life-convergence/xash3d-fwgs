@@ -2374,6 +2374,7 @@ void VR_DrawTransparent( void )
 		return;
 
 	VR_DrawHandMarkers( vr.hand_valid, (const vec3_t *)vr.hand_origin, (const vec3_t *)vr.hand_angles );
+	VR_DrawLadderExits( );
 
 	if( !vr.beam_valid[0] && !vr.beam_valid[1] )
 		return;

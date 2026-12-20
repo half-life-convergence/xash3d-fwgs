@@ -187,6 +187,7 @@ qboolean VR_ClimbHolding( int hand ); // the hand grips a ladder
 qboolean VR_StartVault( float yaw ); // mantle onto a low obstacle along yaw (world degrees) if there's one; from the right stick's up flick
 void VR_ClimbApplied( const float *moved ); // how far pm_shared really moved the box for a climbing command
 qboolean VR_Climbing( void );      // a hand grips a ladder, or the player climbs over its top: the climb moves the player
+void VR_DrawLadderExits( void );   // glowing pads where letting go of a ladder would put the player, from VR_DrawTransparent
 void VR_ClimbInfo( void );         // for vr_info
 
 // vr_haptics.c: every vibration, by preset, so the same kind of thing feels the same
