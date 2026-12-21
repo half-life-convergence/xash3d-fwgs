@@ -50,6 +50,7 @@ qboolean VR_PhysicalCrouch( void ); // the real head is below vr_crouchheight
 qboolean VR_CrouchAsked( void ); // the last command ducked for a button (crouch toggle, held crouch, keyboard), not only for a real crouch
 qboolean VR_HeadlampZone( void ); // the left controller is beside the left temple, where the trigger switches the flashlight
 qboolean VR_RightHandAim( vec3_t origin, vec3_t angles ); // the weapon hand in the world (grip position, aim angles in view convention), false if not tracked or vr_handweapon 0
+qboolean VR_HeadPlayPosition( XrVector3f *out ); // the middle of the eyes in the play space (OpenXR metres), false before the first views
 qboolean VR_HandAimPose( int hand, XrPosef *out ); // a hand's aim pose in the play space at this frame's display time, false if not tracked
 qboolean VR_HandPlayPosition( int hand, vec3_t out ); // a hand's grip position in the play space at this frame's display time, game units (VR_PlayPosition), false if not tracked
 void VR_RoomShift( const vec3_t box_move ); // the box moved without the head: the room scale gap takes it up
@@ -161,6 +162,21 @@ void VR_LoadHandScreen( void );  // with the map, from VR_LoadModels
 void VR_UpdateHandScreen( qboolean allowed, const vec3_t hand, const vec3_t hand_angles, const vec3_t head, const vec3_t head_angles ); // from VR_UpdateHands
 void VR_DrawHandScreen( void );  // from VR_DrawTransparent
 void VR_HandScreenInfo( void );  // for vr_info
+
+// vr_wheel.c: the weapon wheel held in the hand
+void VR_WheelInit( void );       // its cvars, from VR_Init
+void VR_LoadWheel( void );       // its pictures and sounds, with the map, from VR_LoadModels
+qboolean VR_WheelEnabled( void ); // vr_weaponwheel
+qboolean VR_WheelShow( int hand ); // opens it at the hand; false if the hand or head can't be located
+void VR_WheelUpdate( void );     // once a frame: follows the hand
+qboolean VR_WheelClose( int *id ); // closes it; true if it pointed at something: a weapon id, 0 = empty hands
+void VR_WheelCancel( void );     // closes it without picking
+qboolean VR_WheelOpen( void );
+int VR_WheelHand( void );        // the hand it's open on
+qboolean VR_WheelPlayPoints( XrVector3f points[3] ); // middle, 1 m right and 1 m up of it in the play space
+void VR_WheelPlace( const vec3_t center, const vec3_t right_end, const vec3_t up_end ); // those in the world, this frame
+void VR_DrawWheel( void );       // from VR_DrawTransparent, depth test off
+void VR_WheelInfo( void );       // for vr_info
 
 // vr_reload.c
 void VR_ReloadInit( void );        // registers its cvar, from VR_Init

@@ -114,7 +114,7 @@ static const vr_action_def_t vr_action_defs[VR_ACT_COUNT] =
 
 // the pose and finger actions are per hand
 #define VR_ACTION_PER_HAND( i ) ( vr_action_defs[i].type == XR_ACTION_TYPE_POSE_INPUT || vr_action_defs[i].type == XR_ACTION_TYPE_FLOAT_INPUT \
-	|| vr_action_defs[i].type == XR_ACTION_TYPE_VIBRATION_OUTPUT )
+	|| vr_action_defs[i].type == XR_ACTION_TYPE_VIBRATION_OUTPUT || ( i ) == VR_ACT_NEXTWEAPON ) // per hand: the wheel opens on the button's hand
 
 typedef struct
 {
@@ -228,6 +228,7 @@ static struct
 	int          buttons; // IN_ bits held
 	qboolean     menu;
 	qboolean     nextweapon;
+	int          nextweapon_hand; // the hand whose next weapon button it is
 	qboolean     back; // the menu's back button
 	qboolean     run_button; // the run button is held
 	XrVector2f   move;
@@ -256,7 +257,7 @@ static struct
 	qboolean     run_debug_press; // vr_debug_runpress
 	double       weapon_debug_until; // vr_debug_weaponpress: the next weapon button is held until then
 	double       nextweapon_down; // when the next weapon button went down
-	qboolean     nextweapon_held; // ... and it was held long enough to holster
+	qboolean     nextweapon_held; // ... and it was held long enough to open the wheel or holster
 	qboolean     holster_pending; // VR_CreateMove sends VR_IMPULSE_HOLSTER
 	qboolean     jump_ducking; // vr_autocrouch: a jump is under way
 	qboolean     jump_left_ground; // ... and the player has left the ground
@@ -622,6 +623,17 @@ static XrVector2f VR_Vector( vr_action_t act )
 	return zero;
 }
 
+static qboolean VR_HandBool( vr_action_t act, int hand )
+{
+	XrActionStateGetInfo info = { XR_TYPE_ACTION_STATE_GET_INFO };
+	XrActionStateBoolean state = { XR_TYPE_ACTION_STATE_BOOLEAN };
+
+	info.action = vri.actions[act];
+	info.subactionPath = vri.hand_paths[hand];
+	return XR_SUCCEEDED( pxrGetActionStateBoolean( VR_GetSession( ), &info, &state ))
+		&& state.isActive && state.currentState;
+}
+
 static float VR_HandFloat( vr_action_t act, int hand )
 {
 	XrActionStateGetInfo info = { XR_TYPE_ACTION_STATE_GET_INFO };
@@ -711,7 +723,10 @@ static void VR_ReadActions( void )
 	vri.move.x = vri.move.y = vri.turn.x = vri.turn.y = 0.0f;
 	memset( vri.fingers, 0, sizeof( vri.fingers ));
 	if( host.realtime < vri.weapon_debug_until )
+	{
 		vri.nextweapon = true;
+		vri.nextweapon_hand = VR_HAND_RIGHT;
+	}
 
 	// actions only report while the session has input focus
 	if( VR_SessionFocused( ))
@@ -730,7 +745,11 @@ static void VR_ReadActions( void )
 			}
 
 			vri.menu = VR_Bool( VR_ACT_MENU );
-			vri.nextweapon = VR_Bool( VR_ACT_NEXTWEAPON ) || vri.nextweapon;
+			if( VR_Bool( VR_ACT_NEXTWEAPON ))
+			{
+				vri.nextweapon = true;
+				vri.nextweapon_hand = VR_HandBool( VR_ACT_NEXTWEAPON, VR_HAND_LEFT ) ? VR_HAND_LEFT : VR_HAND_RIGHT;
+			}
 			vri.back = VR_Bool( VR_ACT_BACK );
 			vri.run_button = VR_Bool( VR_ACT_RUN );
 			vri.move = VR_Vector( VR_ACT_MOVE );
@@ -756,7 +775,8 @@ static void VR_ReadActions( void )
 }
 
 #define VR_RUN_STOP 0.25 // seconds the move stick rests before running ends
-#define VR_HOLSTER_HOLD    0.5 // seconds the next weapon button is held to put the weapon away
+#define VR_HOLSTER_HOLD    0.5 // seconds the next weapon button is held to put the weapon away (vr_weaponwheel 0)
+#define VR_WHEEL_HOLD      0.25 // seconds it's held to open the weapon wheel
 #define VR_IMPULSE_HOLSTER 211 // hlsdk weapons.h: put the weapon away, or draw the last one
 #define VR_WEAPON_SUIT_BIT 31  // Half-Life's suit bit in the weapons bits, not a weapon
 
@@ -798,6 +818,13 @@ void VR_PreCreateMove( float frametime )
 		return;
 
 	VR_ReadActions( );
+
+	// the wheel goes without picking when something else takes over: the
+	// pause menu, the console, death, a load, or the session losing focus
+	// (which looks like letting the button go)
+	if( VR_WheelOpen( ) && ( vri.menu || cls.key_dest != key_game || cls.state != ca_active
+		|| cl.local.health <= 0 || ( !VR_SessionFocused( ) && host.realtime >= vri.weapon_debug_until && !VR_DebugHands( NULL, NULL ))))
+		VR_WheelCancel( );
 
 	// menu on press (either controller's): the VR pause menu in a game,
 	// Half-Life's 2D menu elsewhere
@@ -845,33 +872,69 @@ void VR_PreCreateMove( float frametime )
 
 	// the next weapon button: a tap switches at once (hlsdk's vr_nextweapon;
 	// Half-Life's weapon menu isn't drawn in the headset), or with empty
-	// hands draws the last weapon again; held for VR_HOLSTER_HOLD it puts
-	// the weapon away. Both of the latter are the game's VR_IMPULSE_HOLSTER.
+	// hands draws the last weapon again. Held for VR_WHEEL_HOLD it opens the
+	// weapon wheel, and letting go takes what the hand points at. With
+	// vr_weaponwheel 0, held for VR_HOLSTER_HOLD it puts the weapon away.
+	// Drawing and putting away are the game's VR_IMPULSE_HOLSTER.
 	if( vri.nextweapon && !vri.nextweapon_was_down )
 	{
 		vri.nextweapon_down = host.realtime;
 		vri.nextweapon_held = false;
 	}
-	else if( vri.nextweapon && !vri.nextweapon_held && host.realtime - vri.nextweapon_down >= VR_HOLSTER_HOLD )
+	else if( vri.nextweapon && !vri.nextweapon_held
+		&& host.realtime - vri.nextweapon_down >= ( VR_WheelEnabled( ) ? VR_WHEEL_HOLD : VR_HOLSTER_HOLD ))
 	{
 		vri.nextweapon_held = true;
-		if( cls.key_dest == key_game && VR_HoldsWeapon( ))
+		if( cls.key_dest != key_game )
+		{
+		}
+		else if( VR_WheelEnabled( ))
+		{
+			if( cls.state == ca_active && cl.local.health > 0 && VR_HasWeapons( ))
+				VR_WheelShow( vri.nextweapon_hand );
+		}
+		else if( VR_HoldsWeapon( ))
 		{
 			vri.holster_pending = true;
 			VR_HapticPlay( VR_HAND_RIGHT, VR_HAP_CLICK, 0.7f );
 			Con_Reportf( "VR: putting the weapon away\n" );
 		}
 	}
-	else if( !vri.nextweapon && vri.nextweapon_was_down && !vri.nextweapon_held && cls.key_dest == key_game )
+	else if( !vri.nextweapon && vri.nextweapon_was_down )
 	{
-		if( VR_HoldsWeapon( ))
-			Cbuf_AddText( "vr_nextweapon\n" );
-		else if( VR_HasWeapons( ))
+		int id;
+
+		if( VR_WheelOpen( ))
 		{
-			vri.holster_pending = true;
-			Con_Reportf( "VR: drawing the last weapon\n" );
+			int hand = VR_WheelHand( );
+
+			if( VR_WheelClose( &id ))
+			{
+				if( id > 0 )
+				{
+					Cbuf_AddTextf( "vr_selectweapon %d\n", id );
+					Con_Reportf( "VR: wheel picked weapon %d\n", id );
+				}
+				else if( VR_HoldsWeapon( ))
+				{
+					vri.holster_pending = true;
+					Con_Reportf( "VR: wheel picked empty hands\n" );
+				}
+				VR_HapticPlay( hand, VR_HAP_CLICK, 0.7f );
+			}
+		}
+		else if( !vri.nextweapon_held && cls.key_dest == key_game )
+		{
+			if( VR_HoldsWeapon( ))
+				Cbuf_AddText( "vr_nextweapon\n" );
+			else if( VR_HasWeapons( ))
+			{
+				vri.holster_pending = true;
+				Con_Reportf( "VR: drawing the last weapon\n" );
+			}
 		}
 	}
+	VR_WheelUpdate( );
 	vri.nextweapon_was_down = vri.nextweapon;
 
 	// the flashlight is on the head and switches like a headlamp: the left
@@ -898,6 +961,14 @@ void VR_PreCreateMove( float frametime )
 				Con_Reportf( "VR: left trigger at the temple, flashlight impulse\n" );
 			}
 		}
+	}
+
+	// the wheel: no turning or crouching from the stick (the Frame opens it
+	// with the turn stick's click)
+	if( VR_WheelOpen( ) && vri.nextweapon_hand == VR_HAND_RIGHT )
+	{
+		vri.snap_armed = vri.flick_armed = false;
+		return;
 	}
 
 	tx = VR_Deadzone( vri.turn.x );
@@ -1147,6 +1218,10 @@ void VR_CreateMove( usercmd_t *cmd )
 		// the trigger that clicked in the menu doesn't shoot as it closes
 		if( VR_MenuHoldsFire( ))
 			ClearBits( cmd->buttons, IN_ATTACK );
+
+		// the hand is moving to pick a weapon, not to shoot
+		if( VR_WheelOpen( ))
+			ClearBits( cmd->buttons, IN_ATTACK | IN_ATTACK2 );
 	}
 
 	// pm_shared ducks at once for this command, see PM_Duck

@@ -97,7 +97,7 @@ static const vr_notice_def_t vr_notice_defs[] =
 	{ "HZCROWBAR", VR_NC_TUTORIAL, "Walk up to the crowbar to pick it up, then pull the right trigger to break things." },
 	{ "HZLITEON", VR_NC_TUTORIAL, "Raise your left hand beside your head and pull its trigger to turn the flashlight on." },
 	{ "HZLITEOFF", VR_NC_TUTORIAL, "Do it again, left hand beside your head and trigger, to turn the flashlight off." },
-	{ "HZWEAPON", VR_NC_TUTORIAL, "Walk up to a weapon to pick it up. {next} switches weapons." },
+	{ "HZWEAPON", VR_NC_TUTORIAL, "Walk up to a weapon to pick it up. Tap {next} to switch, hold it to choose." },
 	{ "HZFIREWEAP", VR_NC_TUTORIAL, "The right trigger fires; for the alternate attack, {alt}. To reload, {reload} drops the magazine: reach over your shoulder, squeeze the left grip to take a new one and put it into the gun.",
 		"The right trigger fires; for the alternate attack, {alt}. {reload} reloads, or reach over your shoulder, squeeze the left grip for ammo and put it into the gun.", VR_NS_MANUALRELOAD },
 	{ "HZARMOR", VR_NC_TUTORIAL, "Point at the charger and hold {use} until your suit is charged or the charger is empty." },

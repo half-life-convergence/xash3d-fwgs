@@ -76,6 +76,7 @@ typedef unsigned char vr_GLboolean;
 
 #define VR_GL_TEXTURE_2D                0x0DE1
 #define VR_GL_SCISSOR_TEST              0x0C11
+#define VR_GL_DEPTH_TEST                0x0B71
 #define VR_GL_SCISSOR_BOX               0x0C10
 #define VR_GL_LINEAR                    0x2601
 #define VR_GL_COLOR_BUFFER_BIT          0x4000
@@ -2333,6 +2334,25 @@ static void VR_PlayToWorld( const ref_viewpass_t *rvp, const vec3_t head, const 
 }
 
 /*
+VR_UpdateWheelView
+
+The weapon wheel for this frame, from the play space into the world.
+*/
+static void VR_UpdateWheelView( const ref_viewpass_t *rvp, const vec3_t head )
+{
+	XrVector3f play[3];
+	vec3_t world[3];
+	int i;
+
+	if( !VR_WheelPlayPoints( play ))
+		return;
+
+	for( i = 0; i < 3; i++ )
+		VR_PlayToWorld( rvp, head, &play[i], world[i] );
+	VR_WheelPlace( world[0], world[1], world[2] );
+}
+
+/*
 VR_UpdateBeam
 
 The menu's laser beams for this frame, from the play space into the world.
@@ -2377,6 +2397,16 @@ void VR_DrawTransparent( void )
 	VR_DrawHandMarkers( vr.hand_valid, (const vec3_t *)vr.hand_origin, (const vec3_t *)vr.hand_angles );
 	VR_DrawLadderExits( );
 	VR_DrawHandScreen( );
+
+	// the weapon wheel is a menu: over everything, never sunk into a wall
+	if( VR_WheelOpen( ))
+	{
+		vr_GLboolean depth = vrgl.IsEnabled( VR_GL_DEPTH_TEST );
+
+		if( depth ) vrgl.Disable( VR_GL_DEPTH_TEST );
+		VR_DrawWheel( );
+		if( depth ) vrgl.Enable( VR_GL_DEPTH_TEST );
+	}
 
 	if( !vr.beam_valid[0] && !vr.beam_valid[1] )
 		return;
@@ -3715,6 +3745,13 @@ static void VR_UpdateHands( const ref_viewpass_t *rvp, const vec3_t head )
 	VR_UpdateHandScreen( vr.hand_valid[VR_HAND_LEFT] && vr.grab_point < 0 && !VR_ClimbHolding( VR_HAND_LEFT ) && !VR_ReloadHolding( ) && !VR_MenuOpen( ),
 		vr.hand_origin[VR_HAND_LEFT], vr.hand_angles[VR_HAND_LEFT], vr.head_origin, vr.head_angles );
 	VR_WallHaptics( );
+
+	// the wheel takes the right hand's place: no gun drawn over it, and no
+	// melee or muzzle touch while the hand moves to pick. V_SetupViewModel
+	// puts the model back every frame.
+	if( VR_WheelOpen( ) && VR_WheelHand( ) == VR_HAND_RIGHT )
+		clgame.viewent.model = NULL;
+
 	VR_PublishTouch( clgame.viewent.model && vr_handweapon.value && vr.hand_valid[VR_HAND_RIGHT], rvp->viewangles[YAW] );
 	if( vr.hand_valid[VR_HAND_LEFT] )
 		VR_AddHeldAmmo( vr.hand_origin[VR_HAND_LEFT], vr.hand_angles[VR_HAND_LEFT] );
@@ -3984,6 +4021,7 @@ static int VR_RenderEyesTimed( const ref_viewpass_t *rvp )
 	VR_UpdateHands( rvp, head ); // after the head center, the hands keep out of the head
 	VR_UpdateFlashlight( ); // from the hand just placed
 	VR_UpdateBeam( rvp, head );
+	VR_UpdateWheelView( rvp, head );
 	VR_PlaceNotice( ); // before the mirror camera takes its corners
 	VR_HeadWorld( rvp->viewangles[YAW], head, head_world ); // the head's place in the world, for the wall check
 	if( vr.space_type == XR_REFERENCE_SPACE_TYPE_STAGE )
@@ -4842,6 +4880,19 @@ qboolean VR_HandAimPose( int hand, XrPosef *out )
 	return VR_GetHandPose( hand, VR_POSE_AIM, vr.display_time, vr.space, out );
 }
 
+qboolean VR_HeadPlayPosition( XrVector3f *out )
+{
+	const XrVector3f *l = &vr.views[0].pose.position, *r = &vr.views[1].pose.position;
+
+	if( !vr.running || !vr.views_valid )
+		return false;
+
+	out->x = ( l->x + r->x ) * 0.5f;
+	out->y = ( l->y + r->y ) * 0.5f;
+	out->z = ( l->z + r->z ) * 0.5f;
+	return true;
+}
+
 qboolean VR_HandPlayPosition( int hand, vec3_t out )
 {
 	XrPosef grip;
@@ -5402,6 +5453,7 @@ static void VR_Info_f( void )
 		VR_ClimbInfo( );
 		VR_HandsInfo( );
 		VR_HandScreenInfo( );
+		VR_WheelInfo( );
 		VR_GripInfo( clgame.viewent.model );
 	}
 }
@@ -5572,6 +5624,7 @@ void VR_Init( void )
 	VR_WeaponModelsInit( );
 	VR_HandsInit( );
 	VR_HandScreenInit( );
+	VR_WheelInit( );
 	VR_ReloadInit( );
 	VR_HapticsInit( );
 	VR_ClimbInit( );
