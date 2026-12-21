@@ -104,6 +104,7 @@ void VR_SetAngles( float *viewangles );
 #define VR_CMDF_GRABLADDERS 2 // ladders hold the player only while a hand grips one (vr_climb.c)
 #define VR_CMDF_CLIMB       4 // a hand grips a ladder: VR_CMD_ROOMMOVE is the climb, not room scale
 #define VR_CMDF_LEVELSWIM   8 // swimming ignores the command's pitch (the hand's aim): forward/side are level, upmove is up
+#define VR_CMDF_SNAP        16 // with VR_CMDF_CLIMB: the move goes through solids (off a ladder to its exit)
 
 // called by the renderer's buffer swap, before the desktop window swaps:
 // if the eyes weren't rendered this frame (menus, loading), copies the
