@@ -3737,7 +3737,7 @@ controller is in that zone. Uses the last placed hands and head, so the
 frame before's.
 */
 #define VR_HEADLAMP_SIDE   5.0f // game units (~13 cm) left of the head center: the palm with the fingers at the temple
-#define VR_HEADLAMP_RADIUS 4.5f // game units (~11 cm) around that
+#define VR_HEADLAMP_RADIUS 7.0f // game units (~18 cm) around that: the whole side of the head, a fist near the ear counts too
 
 qboolean VR_HeadlampZone( void )
 {

@@ -893,7 +893,10 @@ void VR_PreCreateMove( float frametime )
 		{
 			vri.headlamp_pull = true;
 			if( cls.key_dest == key_game )
+			{
 				vri.flashlight_pending = true;
+				Con_Reportf( "VR: left trigger at the temple, flashlight impulse\n" );
+			}
 		}
 	}
 
