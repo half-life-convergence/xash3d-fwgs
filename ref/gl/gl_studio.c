@@ -2751,15 +2751,17 @@ StudioDrawPoints for the engine's renderer and, through the studio API, the
 game's own (client.dll draws models itself, so anything hung on
 R_StudioRenderModel never runs for them).
 
-VR: the pickup a hand is locked on to glows. The model, then two flat
-additive shells pushed out along its normals with only their far faces
-drawn: a bright thin one and a dim wide one. HUD orange, like the weapon
-selection and the menus.
+VR: a rim round the pickup a hand is locked on to, seen through the world
+(an item on a table keeps its whole outline). The model is marked in the
+stencil with nothing else written, then a flat shell pushed out a little
+along its normals is drawn, far faces only, where the mark isn't. Neither
+tests depth. HUD orange, like the weapon selection and the menus.
 ===============
 */
 static void R_StudioDrawPointsOutlined( void )
 {
-	static const struct { int amt; float level; } shells[2] = { { 255, 0.28f }, { 120, 1.0f } };
+	const int shell_amt = 56; // pushed out amt / 128 units (about 8 mm)
+	const GLuint bit = 0x80;  // of the stencil, the eye buffers have one
 
 	R_StudioDrawPoints( );
 
@@ -2772,23 +2774,38 @@ static void R_StudioDrawPointsOutlined( void )
 	color24 oldcolor = st->rendercolor;
 	float pulse = 0.8f + 0.2f * sinf( gp_cl->time * 6.0f );
 
+	pglStencilMask( bit );
+	pglClearStencil( 0 );
+	pglClear( GL_STENCIL_BUFFER_BIT );
+	pglEnable( GL_STENCIL_TEST );
+	pglDisable( GL_DEPTH_TEST );
+	pglDepthMask( GL_FALSE );
+
+	// mark where the model is
+	pglColorMask( GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE );
+	pglStencilFunc( GL_ALWAYS, bit, bit );
+	pglStencilOp( GL_KEEP, GL_KEEP, GL_REPLACE );
+	R_StudioDrawPoints( );
+	pglColorMask( GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE );
+
+	// the shell round it
+	pglStencilFunc( GL_NOTEQUAL, bit, bit );
+	pglStencilOp( GL_KEEP, GL_KEEP, GL_KEEP );
 	R_StudioSetForceFaceFlags( STUDIO_NF_CHROME );
 	GL_Bind( XASH_TEXTURE0, tr.whiteTexture );
 	g_studio_outline_pass = true;
 	g_studio.rendermode = kRenderTransAdd;
 	st->renderfx = kRenderFxGlowShell;
+	st->renderamt = shell_amt;
+	st->rendercolor.r = (byte)( 255.0f * pulse );
+	st->rendercolor.g = (byte)( 160.0f * pulse );
+	st->rendercolor.b = 0;
 	GL_StudioSetRenderMode( kRenderTransAdd );
+	R_StudioDrawPoints( );
 
-	for( int i = 0; i < 2; i++ )
-	{
-		float level = shells[i].level * pulse;
-
-		st->renderamt = shells[i].amt;
-		st->rendercolor.r = (byte)( 255.0f * level );
-		st->rendercolor.g = (byte)( 160.0f * level );
-		st->rendercolor.b = 0;
-		R_StudioDrawPoints( );
-	}
+	pglDisable( GL_STENCIL_TEST );
+	pglStencilMask( ~0u );
+	pglEnable( GL_DEPTH_TEST );
 
 	g_studio_outline_pass = false;
 	R_StudioSetForceFaceFlags( oldflags );
