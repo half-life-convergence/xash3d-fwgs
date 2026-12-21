@@ -121,6 +121,7 @@ static struct
 } vrc;
 
 static void VR_LadderSurvey_f( void );
+static void VR_LadderExits_f( void );
 
 /*
 Rung sounds
@@ -163,6 +164,7 @@ void VR_ClimbInit( void )
 	Cvar_RegisterVariable( &vr_mantle );
 	Cvar_RegisterVariable( &vr_ladderexits );
 	Cmd_AddCommand( "vr_ladder_survey", VR_LadderSurvey_f, "developer check: lists the loaded map's ladders the climbing code finds no way off" );
+	Cmd_AddCommand( "vr_ladder_exits", VR_LadderExits_f, "developer check: lists the exit points of every ladder in the loaded map, with the texture under each" );
 	vrc.hand = -1;
 }
 
@@ -251,6 +253,12 @@ typedef struct
 
 typedef vr_ledge_t (*vr_ledgetrace_t)( const vec3_t start, const vec3_t end );
 
+// a trace of a point, to check that a landing has footing (VR_LandingSupported)
+// while the ladder code looks for one; NULL = not checked (mantling onto crates)
+static vr_ledgetrace_t vr_support_trace;
+static float vr_support_floor; // the floor height under the last landing that passed
+static qboolean vr_support_debug; // vr_ladder_exits <entity>: say why landings were turned down
+
 /*
 VR_LedgeTrace
 
@@ -285,6 +293,12 @@ static vr_ledge_t VR_LedgeTraceStanding( const vec3_t start, const vec3_t end )
 	return VR_LedgeTraceHull( start, end, 0 );
 }
 
+// a point (hull 2)
+static vr_ledge_t VR_LedgePointTrace( const vec3_t start, const vec3_t end )
+{
+	return VR_LedgeTraceHull( start, end, 2 );
+}
+
 // with the ducked box
 static vr_ledge_t VR_LedgeTraceDucked( const vec3_t start, const vec3_t end )
 {
@@ -295,6 +309,69 @@ static vr_ledge_t VR_LedgeTraceDucked( const vec3_t start, const vec3_t end )
 static float VR_BottomOffset( qboolean ducked )
 {
 	return ducked ? -18.0f : -36.0f;
+}
+
+#define VR_SUPPORT_REACH  8.0f // footing is looked for this far round a landing's middle...
+#define VR_SUPPORT_SPREAD 6.0f // ... all at the same height to within this
+
+/*
+VR_LandingSupported
+
+A landing the player's box can rest on isn't always somewhere to stand: the
+box rests on the thin top of a railing, a light fixture on a wall or a pipe
+because the game's boxes are bigger than what they touch. With the box ending
+up forward along dir from up and its bottom at bottom, the floor is looked
+for with points under its middle and 8 units round it; the middle and three
+of the four others must find floor within the landing's drop, none steeper
+than walkable, and all of it within VR_SUPPORT_SPREAD of the same height.
+Gives the floor's height in vr_support_floor.
+*/
+static qboolean VR_LandingSupported( const vec3_t up, const vec3_t dir, float forward, float bottom )
+{
+	static const float spots[5][2] = { { 0.0f, 0.0f }, { 1.0f, 0.0f }, { -1.0f, 0.0f }, { 0.0f, 1.0f }, { 0.0f, -1.0f } };
+	float lo = 1.0e9f, hi = -1.0e9f, sum = 0.0f;
+	int hits = 0;
+
+	for( int i = 0; i < 5; i++ )
+	{
+		vec3_t from, to;
+		vr_ledge_t tr;
+		float z;
+
+		from[0] = up[0] + dir[0] * ( forward + spots[i][0] * VR_SUPPORT_REACH ) - dir[1] * spots[i][1] * VR_SUPPORT_REACH;
+		from[1] = up[1] + dir[1] * ( forward + spots[i][0] * VR_SUPPORT_REACH ) + dir[0] * spots[i][1] * VR_SUPPORT_REACH;
+		from[2] = bottom + 4.0f;
+		VectorCopy( from, to );
+		to[2] = bottom - VR_LANDING_DROP - 4.0f;
+
+		tr = vr_support_trace( from, to );
+		if( tr.startsolid || tr.fraction >= 1.0f || tr.normal_z < 0.7f )
+		{
+			if( vr_support_debug )
+				Con_Printf( "  turned down: box bottom %.0f at (%.0f %.0f), spot %d (%.0f %.0f): %s\n", bottom, up[0] + dir[0] * forward, up[1] + dir[1] * forward,
+					i, from[0], from[1], tr.startsolid ? "inside something" : ( tr.fraction >= 1.0f ? "no floor" : "too steep" ));
+			if( i == 0 )
+				return false; // nothing under the middle
+			continue;
+		}
+
+		z = from[2] + ( to[2] - from[2] ) * tr.fraction;
+		lo = Q_min( lo, z );
+		hi = Q_max( hi, z );
+		sum += z;
+		hits++;
+	}
+
+	if( hits < 4 || hi - lo > VR_SUPPORT_SPREAD )
+	{
+		if( vr_support_debug )
+			Con_Printf( "  turned down: box bottom %.0f at (%.0f %.0f): %d of 5 spots, floor heights %.0f..%.0f\n", bottom,
+				up[0] + dir[0] * forward, up[1] + dir[1] * forward, hits, lo, hi );
+		return false;
+	}
+
+	vr_support_floor = sum / hits;
+	return true;
 }
 
 /*
@@ -364,6 +441,24 @@ static qboolean VR_FindLanding( vr_ledgetrace_t trace, const vec3_t start, float
 
 			*top = up[2] + bottom_ofs;
 			*forward = Q_min( d + VR_LANDING_FOOTING, avail );
+			if( vr_support_trace )
+			{
+				// the box's middle is at the ledge's edge there: further onto it, up to
+				// the free run's end, is where the footing is looked for. Somewhere the
+				// box rests but nobody could stand (a railing, a light fixture) has none
+				float f = *forward;
+				qboolean standable = VR_LandingSupported( up, dir, f, *top );
+
+				for( float extra = VR_SUPPORT_REACH; !standable && extra <= 2.0f * VR_SUPPORT_REACH && f < avail; extra += VR_SUPPORT_REACH )
+				{
+					f = Q_min( *forward + extra, avail );
+					standable = VR_LandingSupported( up, dir, f, *top );
+				}
+
+				if( !standable )
+					continue;
+				*forward = f;
+			}
 			return true;
 		}
 	}
@@ -503,6 +598,7 @@ typedef struct
 	vec3_t   mins, maxs; // the ladder
 	int      axis, sign; // the side
 	float    next; // the next box bottom to scan
+	qboolean relaxed; // the scan went round again for a way over the top without the footing check (see VR_ExitsStepInner)
 	qboolean has_top;
 	vr_exit_t top; // over the top of the ladder
 	vr_exit_t side[VR_EXIT_MAX]; // getting off partway (the floor too)
@@ -553,7 +649,7 @@ static void VR_ExitSet( vr_exit_t *e, vr_ledgetrace_t trace, float h, const vec3
 	VectorCopy( from, to );
 	to[2] -= VR_LANDING_DROP + 4.0f;
 	tr = trace( from, to );
-	e->floor = tr.startsolid || tr.fraction >= 1.0f ? top : top - ( VR_LANDING_DROP + 4.0f ) * tr.fraction;
+	e->floor = vr_support_trace ? vr_support_floor : ( tr.startsolid || tr.fraction >= 1.0f ? top : top - ( VR_LANDING_DROP + 4.0f ) * tr.fraction );
 }
 
 /*
@@ -563,7 +659,7 @@ Scans one more height of x's side with the standing box (h is its half
 height) and, where the way off needs it, the ducked one. True when
 every height is done.
 */
-static qboolean VR_ExitsStep( vr_exits_t *x, vr_ledgetrace_t stand, vr_ledgetrace_t ducked, float h )
+static qboolean VR_ExitsStepInner( vr_exits_t *x, vr_ledgetrace_t stand, vr_ledgetrace_t ducked, float h )
 {
 	static const int top_order[4] = { 3, 1, 2, 0 }; // over the top: into the ladder first
 	static const int side_order[4] = { 0, 1, 2, 3 }; // letting go: away from it first
@@ -575,6 +671,20 @@ static qboolean VR_ExitsStep( vr_exits_t *x, vr_ledgetrace_t stand, vr_ledgetrac
 		return true;
 	if( b > x->maxs[2] )
 	{
+		// no way off that has footing: some ladders end at a strip of ledge narrower
+		// than the player (the box rests on it, which is how the game itself lets the
+		// player off), the only way off there is. Once round again without the check.
+		qboolean up = x->has_top;
+
+		for( int i = 0; i < x->sides; i++ )
+			up = up || x->side[i].lo > x->mins[2] + 48.0f;
+
+		if( !up && !x->relaxed )
+		{
+			x->relaxed = true;
+			x->next = x->mins[2] - 16.0f;
+			return false;
+		}
 		x->done = true;
 		return true;
 	}
@@ -582,6 +692,9 @@ static qboolean VR_ExitsStep( vr_exits_t *x, vr_ledgetrace_t stand, vr_ledgetrac
 
 	if( !VR_HangFit( stand, h, x->mins, x->maxs, x->axis, x->sign, b, p ))
 		return false;
+
+	if( x->relaxed )
+		vr_support_trace = NULL; // the wrapper puts it back
 
 	if( !x->has_top && b + VR_HANG_HEAD > x->maxs[2] + VR_MANTLE_HEAD )
 	{
@@ -598,6 +711,11 @@ static qboolean VR_ExitsStep( vr_exits_t *x, vr_ledgetrace_t stand, vr_ledgetrac
 		}
 	}
 
+	// the second round's landings partway are for the ladder's faces, where the
+	// player hangs, not its narrow ends: there the strict round's are all there is
+	if( x->relaxed && x->axis != ( ( x->maxs[0] - x->mins[0] <= x->maxs[1] - x->mins[1] ) ? 0 : 1 ))
+		return false;
+
 	for( int i = 0; i < 4; i++ )
 	{
 		VR_ExitDir( x, side_order[i], dir );
@@ -612,7 +730,8 @@ static qboolean VR_ExitsStep( vr_exits_t *x, vr_ledgetrace_t stand, vr_ledgetrac
 
 			if( DotProduct( e->dir, dir ) > 0.99f && fabsf( e->top - top ) <= VR_EXIT_MERGE && b - e->hi <= 2.0f * VR_HANG_STEP )
 			{
-				e->hi = b;
+				e->lo = Q_min( e->lo, b );
+				e->hi = Q_max( e->hi, b );
 				return false;
 			}
 		}
@@ -622,6 +741,17 @@ static qboolean VR_ExitsStep( vr_exits_t *x, vr_ledgetrace_t stand, vr_ledgetrac
 	}
 
 	return false;
+}
+
+// the same with landings checked for footing (point is the trace of a point)
+static qboolean VR_ExitsStep( vr_exits_t *x, vr_ledgetrace_t stand, vr_ledgetrace_t ducked, vr_ledgetrace_t point, float h )
+{
+	qboolean done;
+
+	vr_support_trace = point;
+	done = VR_ExitsStepInner( x, stand, ducked, h );
+	vr_support_trace = NULL;
+	return done;
 }
 
 // the exits cover the box bottom b (what's scanned reaches VR_EXIT_CAPTURE above it)
@@ -768,6 +898,18 @@ faces), then both hands let go and the player lands on the ledge. The
 hands keep holding meanwhile: if there's no way over (the ladder ends
 under a ceiling) or the move doesn't finish in time, the player hangs on.
 */
+// the scan of this ladder's side is done and found no way off above the floor,
+// even without the footing check: the old searches go without it too then
+static qboolean VR_ExitsUseless( void )
+{
+	if( !VR_ExitsCurrent( ) || !vrx.done || vrx.has_top )
+		return false;
+	for( int i = 0; i < vrx.sides; i++ )
+		if( vrx.side[i].lo > vrx.mins[2] + 48.0f )
+			return false;
+	return true;
+}
+
 static void VR_ClimbMantle( float head_yaw )
 {
 	float bottom = cl.simorg[2] + VR_BottomOffset( cl.local.usehull == 1 );
@@ -1001,7 +1143,11 @@ void VR_UpdateClimb( const qboolean valid[2], const vec3_t tracked[2], const vec
 	if( vrc.hand < 0 )
 	{
 		if( was_climbing )
+		{
+			vr_support_trace = VR_ExitsUseless( ) ? NULL : VR_LedgePointTrace;
 			VR_ClimbDismount( head_yaw );
+			vr_support_trace = NULL;
+		}
 		return;
 	}
 
@@ -1012,7 +1158,7 @@ void VR_UpdateClimb( const qboolean valid[2], const vec3_t tracked[2], const vec
 	{
 		double t = Sys_DoubleTime( );
 
-		VR_ExitsStep( &vrx, VR_LedgeTraceStanding, VR_LedgeTraceDucked, 36.0f );
+		VR_ExitsStep( &vrx, VR_LedgeTraceStanding, VR_LedgeTraceDucked, VR_LedgePointTrace, 36.0f );
 		vrx.step_ms = Q_max( vrx.step_ms, (float)(( Sys_DoubleTime( ) - t ) * 1000.0 ));
 	}
 
@@ -1020,7 +1166,11 @@ void VR_UpdateClimb( const qboolean valid[2], const vec3_t tracked[2], const vec
 	if( vrc.mantle_blocked && head[2] < vrc.absmax[2] + VR_MANTLE_HEAD - VR_MANTLE_RETRY )
 		vrc.mantle_blocked = false;
 	if( !vrc.mantle_blocked && head[2] > vrc.absmax[2] + VR_MANTLE_HEAD )
+	{
+		vr_support_trace = VR_ExitsUseless( ) ? NULL : VR_LedgePointTrace; // the old search, no landing without footing either
 		VR_ClimbMantle( head_yaw );
+		vr_support_trace = NULL;
+	}
 }
 
 // rounds toward zero to the netcode's 1/8 unit (delta.lst, impact_position
@@ -1323,6 +1473,16 @@ static const struct { float h; const char *name; } vr_survey_modes[] =
 static vr_ledge_t VR_SurveyTrace( const vec3_t start, const vec3_t end )
 {
 	trace_t tr = SV_Move( start, vr_survey_mins, vr_survey_maxs, end, MOVE_NOMONSTERS, NULL, false );
+	vr_ledge_t out = { tr.startsolid || tr.allsolid, tr.fraction, tr.plane.normal[2] };
+
+	return out;
+}
+
+// a point
+static vr_ledge_t VR_SurveyPointTrace( const vec3_t start, const vec3_t end )
+{
+	static vec3_t zero = { 0.0f, 0.0f, 0.0f };
+	trace_t tr = SV_Move( start, zero, zero, end, MOVE_NOMONSTERS, NULL, false );
 	vr_ledge_t out = { tr.startsolid || tr.allsolid, tr.fraction, tr.plane.normal[2] };
 
 	return out;
@@ -1676,7 +1836,7 @@ static void VR_SurveyExits( const vec3_t mins, const vec3_t maxs )
 	for( int k = 0; k < 4; k++ )
 	{
 		VR_ExitsStart( &x, mins, maxs, k / 2, ( k & 1 ) ? -1 : 1 );
-		while( !VR_ExitsStep( &x, VR_SurveyTrace, VR_SurveyTraceDucked, 36.0f ));
+		while( !VR_ExitsStep( &x, VR_SurveyTrace, VR_SurveyTraceDucked, VR_SurveyPointTrace, 36.0f ));
 
 		if( x.next <= mins[2] - 16.0f + VR_HANG_STEP && !x.has_top && !x.sides )
 			continue;
@@ -1686,8 +1846,9 @@ static void VR_SurveyExits( const vec3_t mins, const vec3_t maxs )
 			Con_Printf( "  top: box bottom to %.0f, %.0f toward (%.0f %.0f)%s, found from %.0f\n", x.top.top, x.top.forward,
 				x.top.dir[0], x.top.dir[1], x.top.duck ? ", ducking" : "", x.top.lo );
 		for( int i = 0; i < x.sides; i++ )
-			Con_Printf( "  off %d: from box bottoms %.0f..%.0f, to %.0f, %.0f toward (%.0f %.0f)%s\n", i, x.side[i].lo, x.side[i].hi,
-				x.side[i].top, x.side[i].forward, x.side[i].dir[0], x.side[i].dir[1], x.side[i].duck ? ", ducking" : "" );
+			Con_Printf( "  off %d: from box bottoms %.0f..%.0f, to %.0f (floor %.0f at %.0f %.0f), %.0f toward (%.0f %.0f)%s\n", i, x.side[i].lo, x.side[i].hi,
+				x.side[i].top, x.side[i].floor, x.side[i].dest[0], x.side[i].dest[1], x.side[i].forward, x.side[i].dir[0], x.side[i].dir[1],
+				x.side[i].duck ? ", ducking" : "" );
 	}
 }
 
@@ -1706,6 +1867,7 @@ static int VR_SurveyLadder( int num, const vec3_t mins, const vec3_t maxs, char 
 	int m;
 
 	*any_side = false;
+	vr_support_trace = VR_SurveyPointTrace; // landings need footing, as in the game
 	for( m = 0; m < ARRAYSIZE( vr_survey_modes ) && !ok; m++ )
 	{
 		qboolean rewritten = false;
@@ -1745,6 +1907,7 @@ static int VR_SurveyLadder( int num, const vec3_t mins, const vec3_t maxs, char 
 		}
 	}
 	VR_SurveyHull( 36.0f );
+	vr_support_trace = NULL;
 
 	return ok ? m : 0;
 }
@@ -1969,6 +2132,79 @@ void VR_DrawLadderExits( void )
 
 	ref.dllFuncs.CullFace( TRI_FRONT );
 	ref.dllFuncs.TriRenderMode( kRenderNormal );
+}
+
+/*
+vr_ladder_exits
+
+Developer check: every exit point of every ladder in the loaded map, one line
+each (map, ladder, side, kind, the heights it works from, where it lands and
+the floor's texture there), to look through for ones that land on a light
+fixture, a railing or a pipe. Runs on the server like the survey.
+*/
+static void VR_PrintExit( int ladder, const char *side, const char *kind, int index, const vr_exit_t *e )
+{
+	vec3_t a = { e->dest[0], e->dest[1], e->floor + 2.0f }, b = { e->dest[0], e->dest[1], e->floor - 4.0f };
+	const char *tex = SV_TraceTexture( SV_EdictNum( 0 ), a, b );
+
+	Con_Printf( "VR exit: %s ladder %d %s %s%d: from %.0f..%.0f to (%.0f %.0f %.0f) dir (%.0f %.0f)%s tex %s\n", sv.name, ladder, side, kind, index,
+		e->lo, e->hi, e->dest[0], e->dest[1], e->floor, e->dir[0], e->dir[1], e->duck ? " duck" : "", tex && tex[0] ? tex : "?" );
+}
+
+static void VR_LadderExits_f( void )
+{
+	static const char *sides[4] = { "+x", "-x", "+y", "-y" };
+	static vr_exits_t x;
+	int only = Cmd_Argc( ) > 1 ? Q_atoi( Cmd_Argv( 1 )) : 0, ladders = 0, missing = 0;
+
+	if( !SV_Active( ) || !svgame.edicts )
+	{
+		Con_Printf( "vr_ladder_exits: no map is running\n" );
+		return;
+	}
+
+	for( int i = 1; i < svgame.numEntities; i++ )
+	{
+		edict_t *ent = SV_EdictNum( i );
+		vec3_t mins, maxs;
+
+		if( !ent || ent->free || ent->v.solid != SOLID_NOT || ent->v.skin != CONTENTS_LADDER || ent->v.modelindex <= 0 || ( only && i != only ))
+			continue;
+
+		VectorAdd( ent->v.origin, ent->v.mins, mins );
+		VectorAdd( ent->v.origin, ent->v.maxs, maxs );
+		VR_SurveyHull( 36.0f );
+		vr_support_debug = only != 0;
+		qboolean up = false; // some side has a way off above the floor
+		ladders++;
+
+		for( int k = 0; k < 4; k++ )
+		{
+			if( only )
+				Con_Printf( "side %s:\n", sides[k] );
+			VR_ExitsStart( &x, mins, maxs, k / 2, ( k & 1 ) ? -1 : 1 );
+			while( !VR_ExitsStep( &x, VR_SurveyTrace, VR_SurveyTraceDucked, VR_SurveyPointTrace, 36.0f ));
+
+			if( x.has_top )
+				VR_PrintExit( i, sides[k], "top", 0, &x.top );
+			for( int j = 0; j < x.sides; j++ )
+				VR_PrintExit( i, sides[k], "off", j, &x.side[j] );
+
+			up = up || x.has_top;
+			for( int j = 0; j < x.sides; j++ )
+				up = up || x.side[j].lo > mins[2] + 48.0f;
+		}
+
+		if( !up )
+		{
+			missing++;
+			Con_Printf( "VR exit: %s ladder %d (%.0f %.0f %.0f)-(%.0f %.0f %.0f) NO EXIT ABOVE THE FLOOR\n", sv.name, i,
+				mins[0], mins[1], mins[2], maxs[0], maxs[1], maxs[2] );
+		}
+	}
+
+	vr_support_debug = false;
+	Con_Printf( "VR exit: %s done: %d ladders, %d with no exit above the floor\n", sv.name, ladders, missing );
 }
 
 void VR_ClimbInfo( void )
