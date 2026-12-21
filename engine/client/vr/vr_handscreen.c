@@ -25,18 +25,21 @@ GNU General Public License for more details.
 
 extern triangleapi_t gTriApi; // cl_game.c, for TexCoord2f
 
-// A small screen floating above the back of the left hand, like looking at a
-// watch: turn the back of the hand toward you and look at it. It shows the
-// suit's health and armor, and the held weapon's rounds (clip and reserve,
-// plus MP5 grenades), in the HUD's own pictures. Like the HUD it needs the
-// HEV suit.
+// Small screens lying on the back of the left hand, turning with it like a
+// watch face: turn the back of the hand toward you and look at it. The bigger
+// one shows the suit's health and armor, the smaller one under it the held
+// weapon's rounds (clip and reserve, plus MP5 grenades), in the HUD's own
+// pictures. Like the HUD it needs the HEV suit.
+//
+// They read upright in the watch pose: forearm across the body, fingers to
+// the right.
 //
 // It's a few textured quads in the world (TriAPI, drawn from
 // VR_DrawTransparent in the eye passes), placed once a frame so both eyes see
 // the same thing. The pictures load with the map; nothing is allocated or
 // loaded while drawing.
 
-static CVAR_DEFINE_AUTO( vr_handscreen, "1", FCVAR_ARCHIVE, "health, armor and ammo above the back of the left hand when it's turned toward you and looked at; 0 = off, 2 = always up (testing)" );
+static CVAR_DEFINE_AUTO( vr_handscreen, "1", FCVAR_ARCHIVE, "health, armor and ammo on the back of the left hand when it's turned toward you and looked at; 0 = off, 2 = always up (testing)" );
 
 // when it shows, with a margin before it goes again so it doesn't flicker
 #define VR_HS_FACE_ON      0.55f // cosine of the angle between the hand's back and the way to the head
@@ -46,18 +49,22 @@ static CVAR_DEFINE_AUTO( vr_handscreen, "1", FCVAR_ARCHIVE, "health, armor and a
 #define VR_HS_REACH        32.0f // game units from the head, about 80 cm
 #define VR_HS_FADE         0.15f // seconds in or out
 
-#define VR_HS_BACK         1.8f   // from the grip out of the back of the hand...
-#define VR_HS_RAISE        3.2f   // ...and up the view, so the hand stays visible under it
-#define VR_HS_UNIT         0.0135f // game units per picture pixel: the screen is about 14 cm wide
+#define VR_HS_BACK         1.1f   // from the grip out to the back of the hand, game units (the placeholder fist is 0.9)
+#define VR_HS_LOWER        0.25f  // from the grip toward the little finger: the middle of the hand
+#define VR_HS_UNIT         0.01f  // game units per picture pixel on the health screen: about 10 cm wide
+#define VR_HS_AMMO_UNIT    0.0075f // the ammo screen is smaller
+#define VR_HS_SPACE        0.15f  // game units between the two
 
 // the layout, in the 1280 HUD's pixels
-#define VR_HS_WIDTH        412.0f
+#define VR_HS_WIDTH        412.0f // of the health screen
 #define VR_HS_PAD          16.0f
+#define VR_HS_AMMO_PAD     12.0f
 #define VR_HS_ICON         52.0f
 #define VR_HS_DIGIT_W      40.0f
 #define VR_HS_DIGIT_H      48.0f
 #define VR_HS_ROW          56.0f
 #define VR_HS_GAP          12.0f
+#define VR_HS_DIVIDER_W    4.0f
 
 enum
 {
@@ -104,8 +111,8 @@ static struct
 	qboolean showing;  // the hand is turned and looked at
 	float    alpha;    // fading toward showing
 	double   last;     // last update
-	vec3_t   center;   // in the world, this frame
-	vec3_t   right, up; // the screen's axes, facing the head
+	vec3_t   anchor;   // the middle of the back of the hand, this frame
+	vec3_t   right, up; // the screens' axes, fixed to the hand
 } vrhs;
 
 void VR_HandScreenInit( void )
@@ -168,7 +175,7 @@ void VR_UpdateHandScreen( qboolean allowed, const vec3_t hand, const vec3_t hand
 {
 	double now = Platform_DoubleTime( );
 	float dt = (float)bound( 0.0, now - vrhs.last, 0.1 );
-	vec3_t hf, hr, hu, look, up_head, to_head, to_screen, n;
+	vec3_t hf, hr, hu, look, to_head, to_screen;
 	float facing, looking, dist;
 	int i;
 
@@ -182,25 +189,22 @@ void VR_UpdateHandScreen( qboolean allowed, const vec3_t hand, const vec3_t hand
 	}
 
 	AngleVectors( hand_angles, hf, hr, hu );
-	AngleVectors( head_angles, look, NULL, up_head );
+	AngleVectors( head_angles, look, NULL, NULL );
 
-	// the back of the left hand faces away from its palm: the hand's left
-	VectorSubtract( head, hand, to_head );
+	// flat on the back of the left hand, which faces away from the palm (the
+	// hand's left); right is toward the fingers, up toward the little finger
+	for( i = 0; i < 3; i++ )
+	{
+		vrhs.anchor[i] = hand[i] - hr[i] * VR_HS_BACK - hu[i] * VR_HS_LOWER;
+		vrhs.right[i] = hf[i];
+		vrhs.up[i] = -hu[i];
+	}
+
+	VectorSubtract( head, vrhs.anchor, to_head );
 	dist = VectorNormalizeLength( to_head );
 	facing = -DotProduct( hr, to_head );
-
-	// above the back of the hand
-	for( i = 0; i < 3; i++ )
-		vrhs.center[i] = hand[i] - hr[i] * VR_HS_BACK + up_head[i] * VR_HS_RAISE;
-
-	// turned to the head, level with it
-	VectorSubtract( head, vrhs.center, n );
-	VectorNormalize( n );
-	VectorNegate( n, to_screen );
+	VectorNegate( to_head, to_screen );
 	looking = DotProduct( look, to_screen );
-	CrossProduct( up_head, n, vrhs.right );
-	VectorNormalize( vrhs.right );
-	CrossProduct( n, vrhs.right, vrhs.up );
 
 	if( vr_handscreen.value >= 2.0f )
 		vrhs.showing = true;
@@ -230,25 +234,39 @@ static void VR_HandScreenAmmo( int *clip, int *reserve, int *second )
 		*second = Q_max( 0, (int)frame->clientdata.vuser4[2] );
 }
 
+// one of the two screens, being drawn
+typedef struct
+{
+	vec3_t center;
+	float  unit;          // game units per pixel
+	float  width, height; // pixels
+} vr_hs_screen_t;
+
+// a point of a screen, x and y in pixels from its top left
+static void VR_HandScreenPoint( const vr_hs_screen_t *screen, float x, float y, vec3_t out )
+{
+	const float along = ( x - screen->width * 0.5f ) * screen->unit;
+	const float rise = ( screen->height * 0.5f - y ) * screen->unit;
+	int i;
+
+	for( i = 0; i < 3; i++ )
+		out[i] = screen->center[i] + vrhs.right[i] * along + vrhs.up[i] * rise;
+}
+
 // a picture at x, y (pixels from the screen's top left) sized w, h
-static void VR_HandScreenPic( int index, float x, float y, float w, float h, float height, const byte rgb[3] )
+static void VR_HandScreenPic( const vr_hs_screen_t *screen, int index, float x, float y, float w, float h, const byte rgb[3] )
 {
 	const vr_hs_pic_t *pic = &vrhs.pics[index];
-	const float left = ( x - VR_HS_WIDTH * 0.5f ) * VR_HS_UNIT, right = left + w * VR_HS_UNIT;
-	const float top = ( height * 0.5f - y ) * VR_HS_UNIT, bottom = top - h * VR_HS_UNIT;
 	vec3_t corner[4];
-	int tex, i;
+	int tex;
 
 	if( !pic->sprite || !( tex = R_GetSpriteTexture( pic->sprite, 0 )))
 		return;
 
-	for( i = 0; i < 3; i++ )
-	{
-		corner[0][i] = vrhs.center[i] + vrhs.right[i] * left + vrhs.up[i] * top;
-		corner[1][i] = vrhs.center[i] + vrhs.right[i] * right + vrhs.up[i] * top;
-		corner[2][i] = vrhs.center[i] + vrhs.right[i] * right + vrhs.up[i] * bottom;
-		corner[3][i] = vrhs.center[i] + vrhs.right[i] * left + vrhs.up[i] * bottom;
-	}
+	VR_HandScreenPoint( screen, x, y, corner[0] );
+	VR_HandScreenPoint( screen, x + w, y, corner[1] );
+	VR_HandScreenPoint( screen, x + w, y + h, corner[2] );
+	VR_HandScreenPoint( screen, x, y + h, corner[3] );
 
 	ref.dllFuncs.GL_Bind( XASH_TEXTURE0, tex );
 	ref.dllFuncs.Begin( TRI_QUADS );
@@ -265,45 +283,43 @@ static void VR_HandScreenPic( int index, float x, float y, float w, float h, flo
 }
 
 // up to three digits, right aligned in their field like the HUD's
-static void VR_HandScreenNumber( int value, float x, float y, float height, const byte rgb[3] )
+static void VR_HandScreenNumber( const vr_hs_screen_t *screen, int value, float x, float y, const byte rgb[3] )
 {
 	int place = 2;
 
 	value = bound( 0, value, 999 );
 	do
 	{
-		VR_HandScreenPic( value % 10, x + place * VR_HS_DIGIT_W, y, VR_HS_DIGIT_W, VR_HS_DIGIT_H, height, rgb );
+		VR_HandScreenPic( screen, value % 10, x + place * VR_HS_DIGIT_W, y, VR_HS_DIGIT_W, VR_HS_DIGIT_H, rgb );
 		value /= 10;
 		place--;
 	} while( value && place >= 0 );
 }
 
-// the dim backing behind the pictures, so they read against bright walls
-static void VR_HandScreenBacking( float height )
+// the dim backing behind the pictures, then on to drawing them
+static void VR_HandScreenBacking( const vr_hs_screen_t *screen )
 {
-	const float hw = VR_HS_WIDTH * 0.5f * VR_HS_UNIT, hh = height * 0.5f * VR_HS_UNIT;
 	int white = ref.dllFuncs.GL_FindTexture( REF_WHITE_TEXTURE );
 	vec3_t corner[4];
 	int i;
 
-	if( !white )
-		return;
-
-	for( i = 0; i < 3; i++ )
+	if( white )
 	{
-		corner[0][i] = vrhs.center[i] - vrhs.right[i] * hw + vrhs.up[i] * hh;
-		corner[1][i] = vrhs.center[i] + vrhs.right[i] * hw + vrhs.up[i] * hh;
-		corner[2][i] = vrhs.center[i] + vrhs.right[i] * hw - vrhs.up[i] * hh;
-		corner[3][i] = vrhs.center[i] - vrhs.right[i] * hw - vrhs.up[i] * hh;
+		VR_HandScreenPoint( screen, 0.0f, 0.0f, corner[0] );
+		VR_HandScreenPoint( screen, screen->width, 0.0f, corner[1] );
+		VR_HandScreenPoint( screen, screen->width, screen->height, corner[2] );
+		VR_HandScreenPoint( screen, 0.0f, screen->height, corner[3] );
+
+		ref.dllFuncs.TriRenderMode( kRenderTransAlpha ); // no depth write: the pictures lie on the same plane
+		ref.dllFuncs.GL_Bind( XASH_TEXTURE0, white );
+		ref.dllFuncs.Begin( TRI_QUADS );
+		ref.dllFuncs.Color4ub( 20, 14, 0, (byte)( 190 * vrhs.alpha ));
+		for( i = 0; i < 4; i++ )
+			ref.dllFuncs.Vertex3fv( corner[i] );
+		ref.dllFuncs.End( );
 	}
 
-	ref.dllFuncs.TriRenderMode( kRenderTransAlpha ); // no depth write: the pictures lie on the same plane
-	ref.dllFuncs.GL_Bind( XASH_TEXTURE0, white );
-	ref.dllFuncs.Begin( TRI_QUADS );
-	ref.dllFuncs.Color4ub( 20, 14, 0, (byte)( 170 * vrhs.alpha ));
-	for( i = 0; i < 4; i++ )
-		ref.dllFuncs.Vertex3fv( corner[i] );
-	ref.dllFuncs.End( );
+	ref.dllFuncs.TriRenderMode( kRenderTransAdd );
 }
 
 // from VR_DrawTransparent, in the eye passes
@@ -311,51 +327,69 @@ void VR_DrawHandScreen( void )
 {
 	static const byte orange[3] = { 255, 160, 0 }; // the HUD's colour
 	static const byte red[3] = { 250, 0, 0 };      // its low health
-	int health = cl.local.health, clip, reserve, second;
-	float height, x, y;
+	int health = cl.local.health, clip, reserve, second, i;
+	float x, y, main_h, ammo_h, shift;
+	vr_hs_screen_t screen;
 	const byte *color;
 
 	if( vrhs.alpha <= 0.0f )
 		return;
 
 	VR_HandScreenAmmo( &clip, &reserve, &second );
-	height = VR_HS_PAD * 2 + VR_HS_ROW;
-	if( reserve >= 0 )
-		height += VR_HS_GAP + VR_HS_DIGIT_H;
+
+	// health and armor; with an ammo screen under it, both are centered
+	// together on the hand
+	screen.unit = VR_HS_UNIT;
+	screen.width = VR_HS_WIDTH;
+	screen.height = VR_HS_PAD * 2 + VR_HS_ROW;
+	main_h = screen.height * VR_HS_UNIT;
+	ammo_h = reserve >= 0 ? ( VR_HS_AMMO_PAD * 2 + VR_HS_DIGIT_H ) * VR_HS_AMMO_UNIT : 0.0f;
+	shift = reserve >= 0 ? ( ammo_h + VR_HS_SPACE ) * 0.5f : 0.0f;
+	for( i = 0; i < 3; i++ )
+		screen.center[i] = vrhs.anchor[i] + vrhs.up[i] * shift;
 
 	ref.dllFuncs.CullFace( TRI_NONE );
-	VR_HandScreenBacking( height );
-	ref.dllFuncs.TriRenderMode( kRenderTransAdd );
+	VR_HandScreenBacking( &screen );
 
-	// health and armor
 	color = health > 25 ? orange : red;
-	y = VR_HS_PAD;
 	x = VR_HS_PAD;
-	VR_HandScreenPic( VR_HS_CROSS, x, y + ( VR_HS_ROW - VR_HS_ICON ) * 0.5f, VR_HS_ICON, VR_HS_ICON, height, color );
-	VR_HandScreenNumber( health, x + VR_HS_ICON, y + ( VR_HS_ROW - VR_HS_DIGIT_H ) * 0.5f, height, color );
+	y = VR_HS_PAD;
+	VR_HandScreenPic( &screen, VR_HS_CROSS, x, y + ( VR_HS_ROW - VR_HS_ICON ) * 0.5f, VR_HS_ICON, VR_HS_ICON, color );
+	VR_HandScreenNumber( &screen, health, x + VR_HS_ICON, y + ( VR_HS_ROW - VR_HS_DIGIT_H ) * 0.5f, color );
 
 	x = VR_HS_WIDTH - VR_HS_PAD - VR_HS_ICON - 3 * VR_HS_DIGIT_W;
-	VR_HandScreenPic( VR_HS_SUIT, x, y + ( VR_HS_ROW - VR_HS_ICON ) * 0.5f, VR_HS_ICON, VR_HS_ICON, height, orange );
-	VR_HandScreenNumber( vrhs.armor, x + VR_HS_ICON, y + ( VR_HS_ROW - VR_HS_DIGIT_H ) * 0.5f, height, orange );
+	VR_HandScreenPic( &screen, VR_HS_SUIT, x, y + ( VR_HS_ROW - VR_HS_ICON ) * 0.5f, VR_HS_ICON, VR_HS_ICON, orange );
+	VR_HandScreenNumber( &screen, vrhs.armor, x + VR_HS_ICON, y + ( VR_HS_ROW - VR_HS_DIGIT_H ) * 0.5f, orange );
 
 	// ammo: "clip | reserve", or the count alone for throwables and the
-	// like; MP5 grenades at the right
+	// like; MP5 grenades after it while there are any
 	if( reserve >= 0 )
 	{
-		y += VR_HS_ROW + VR_HS_GAP;
-		x = VR_HS_PAD;
+		screen.unit = VR_HS_AMMO_UNIT;
+		screen.width = VR_HS_AMMO_PAD * 2 + 3 * VR_HS_DIGIT_W;
+		if( clip >= 0 )
+			screen.width += 3 * VR_HS_DIGIT_W + VR_HS_DIVIDER_W + VR_HS_GAP * 2;
+		if( second > 0 )
+			screen.width += 3 * VR_HS_DIGIT_W + VR_HS_GAP;
+		screen.height = VR_HS_AMMO_PAD * 2 + VR_HS_DIGIT_H;
+		for( i = 0; i < 3; i++ )
+			screen.center[i] = vrhs.anchor[i] - vrhs.up[i] * (( main_h + VR_HS_SPACE ) * 0.5f );
 
+		VR_HandScreenBacking( &screen );
+
+		x = VR_HS_AMMO_PAD;
+		y = VR_HS_AMMO_PAD;
 		if( clip >= 0 )
 		{
-			VR_HandScreenNumber( clip, x, y, height, orange );
+			VR_HandScreenNumber( &screen, clip, x, y, orange );
 			x += 3 * VR_HS_DIGIT_W + VR_HS_GAP;
-			VR_HandScreenPic( VR_HS_DIVIDER, x, y, 4.0f, VR_HS_DIGIT_H, height, orange );
-			x += 4.0f + VR_HS_GAP;
+			VR_HandScreenPic( &screen, VR_HS_DIVIDER, x, y, VR_HS_DIVIDER_W, VR_HS_DIGIT_H, orange );
+			x += VR_HS_DIVIDER_W + VR_HS_GAP;
 		}
-		VR_HandScreenNumber( reserve, x, y, height, orange );
+		VR_HandScreenNumber( &screen, reserve, x, y, orange );
 
-		if( second > 0 ) // like the HUD: only while there are any
-			VR_HandScreenNumber( second, VR_HS_WIDTH - VR_HS_PAD - 3 * VR_HS_DIGIT_W, y, height, orange );
+		if( second > 0 )
+			VR_HandScreenNumber( &screen, second, x + 3 * VR_HS_DIGIT_W + VR_HS_GAP, y, orange );
 	}
 
 	ref.dllFuncs.CullFace( TRI_FRONT );

@@ -156,7 +156,7 @@ void VR_AddHands( const qboolean valid[2], const vec3_t origin[2], const vec3_t 
 void VR_HandsInfo( void );      // for vr_info
 qboolean VR_HasSuit( void );    // the player wears the HEV suit
 
-// vr_handscreen.c: health, armor and ammo above the back of the left hand
+// vr_handscreen.c: health, armor and ammo on the back of the left hand
 void VR_HandScreenInit( void );  // registers its cvar, from VR_Init
 void VR_LoadHandScreen( void );  // with the map, from VR_LoadModels
 void VR_UpdateHandScreen( qboolean allowed, const vec3_t hand, const vec3_t hand_angles, const vec3_t head, const vec3_t head_angles ); // from VR_UpdateHands
