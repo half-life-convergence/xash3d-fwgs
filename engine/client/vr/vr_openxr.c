@@ -1482,6 +1482,7 @@ static void VR_Calibrate_f( void )
 	real = ( vr.views[0].pose.position.y + vr.views[1].pose.position.y ) * 0.5f; // metres above the play space floor
 	offset = VR_DUCK_EYE_STAND / scale - real;
 	Cvar_SetValue( "vr_heightoffset", offset );
+	VR_MenuRecenter( ); // an open menu (Reset height) comes to the new eye height
 	Con_Printf( "VR: head at %.2f m, vr_heightoffset set to %.2f m so it's at the game's eye height (%.2f m)\n",
 		real, offset, VR_DUCK_EYE_STAND / scale );
 }
