@@ -1972,7 +1972,7 @@ R_StudioDrawPoints
 
 ===============
 */
-static qboolean g_studio_outline_pass; // R_StudioRenderModel is drawing the VR outline shell
+static qboolean g_studio_outline_pass; // R_StudioDrawPointsOutlined is drawing the VR outline shell
 
 static void R_StudioDrawPoints( void )
 {
@@ -2745,6 +2745,67 @@ static void GL_StudioSetRenderMode( int rendermode )
 
 /*
 ===============
+R_StudioDrawPointsOutlined
+
+StudioDrawPoints for the engine's renderer and, through the studio API, the
+game's own (client.dll draws models itself, so anything hung on
+R_StudioRenderModel never runs for them).
+
+VR: the pickup a hand is locked on to glows. The model, then two flat
+additive shells pushed out along its normals with only their far faces
+drawn: a bright thin one and a dim wide one. HUD orange, like the weapon
+selection and the menus.
+===============
+*/
+static void R_StudioDrawPointsOutlined( void )
+{
+	static const struct { int amt; float level; } shells[2] = { { 255, 0.28f }, { 120, 1.0f } };
+
+	R_StudioDrawPoints( );
+
+	if( !FBitSet( RI.rvp.flags, RF_ENTITY_OUTLINE ) || !m_pStudioHeader || !RI.currententity
+		|| RI.currententity->index != RI.rvp.outline_entity || RI.currententity->player || RI.currententity == tr.viewent )
+		return;
+
+	entity_state_t *st = &RI.currententity->curstate;
+	int oldfx = st->renderfx, oldamt = st->renderamt, oldflags = g_nForceFaceFlags, oldmode = g_studio.rendermode;
+	color24 oldcolor = st->rendercolor;
+	float pulse = 0.8f + 0.2f * sinf( gp_cl->time * 6.0f );
+
+	R_StudioSetForceFaceFlags( STUDIO_NF_CHROME );
+	GL_Bind( XASH_TEXTURE0, tr.whiteTexture );
+	g_studio_outline_pass = true;
+	g_studio.rendermode = kRenderTransAdd;
+	st->renderfx = kRenderFxGlowShell;
+	GL_StudioSetRenderMode( kRenderTransAdd );
+
+	for( int i = 0; i < 2; i++ )
+	{
+		float level = shells[i].level * pulse;
+
+		st->renderamt = shells[i].amt;
+		st->rendercolor.r = (byte)( 255.0f * level );
+		st->rendercolor.g = (byte)( 160.0f * level );
+		st->rendercolor.b = 0;
+		R_StudioDrawPoints( );
+	}
+
+	g_studio_outline_pass = false;
+	R_StudioSetForceFaceFlags( oldflags );
+	st->renderfx = oldfx;
+	st->renderamt = oldamt;
+	st->rendercolor = oldcolor;
+	g_studio.rendermode = oldmode;
+
+	GL_Cull( GL_FRONT );
+	pglDepthMask( GL_TRUE );
+	pglDisable( GL_BLEND );
+	pglColor4f( 1.0f, 1.0f, 1.0f, 1.0f );
+	GL_StudioSetRenderMode( oldmode );
+}
+
+/*
+===============
 GL_StudioDrawShadow
 
 g-cont: don't modify this code it's 100% matched with
@@ -2802,7 +2863,7 @@ static void R_StudioRenderFinal( void )
 			R_StudioSetupModel( i, (void**)&m_pBodyPart, (void**)&m_pSubModel );
 
 			GL_StudioSetRenderMode( rendermode );
-			R_StudioDrawPoints();
+			R_StudioDrawPointsOutlined();
 			GL_StudioDrawShadow();
 		}
 	}
@@ -2882,42 +2943,6 @@ static void R_StudioRenderModel( void )
 		RI.currententity->curstate.renderfx = kRenderFxGlowShell;
 
 		R_StudioRenderFinal( );
-	}
-	else if( FBitSet( RI.rvp.flags, RF_ENTITY_OUTLINE ) && RI.currententity->index == RI.rvp.outline_entity && !RI.currententity->player )
-	{
-		// VR: the pickup a hand is locked on to. The model, then two flat
-		// additive shells pushed out along its normals with only their far
-		// faces drawn: a bright thin one and a dim wide one for the glow.
-		// HUD orange, like the weapon selection and the menus.
-		static const struct { int amt; float level; } shells[2] = { { 255, 0.28f }, { 120, 1.0f } };
-		entity_state_t *st = &RI.currententity->curstate;
-		int oldfx = st->renderfx, oldamt = st->renderamt;
-		color24 oldcolor = st->rendercolor;
-		float pulse = 0.8f + 0.2f * sinf( gp_cl->time * 6.0f );
-
-		R_StudioRenderFinal( );
-
-		R_StudioSetForceFaceFlags( STUDIO_NF_CHROME );
-		GL_Bind( XASH_TEXTURE0, tr.whiteTexture );
-		g_studio_outline_pass = true;
-		st->renderfx = kRenderFxGlowShell;
-
-		for( int i = 0; i < 2; i++ )
-		{
-			float level = shells[i].level * pulse;
-
-			st->renderamt = shells[i].amt;
-			st->rendercolor.r = (byte)( 255.0f * level );
-			st->rendercolor.g = (byte)( 160.0f * level );
-			st->rendercolor.b = 0;
-			R_StudioRenderFinal( );
-		}
-
-		g_studio_outline_pass = false;
-		GL_Cull( GL_FRONT );
-		st->renderfx = oldfx;
-		st->renderamt = oldamt;
-		st->rendercolor = oldcolor;
 	}
 	else
 	{
@@ -3628,7 +3653,7 @@ qboolean R_StudioFillAPI( engine_studio_api_t *api, r_studio_interface_t *pDefau
 	api->StudioDynamicLight      = pfnStudioDynamicLight;
 	api->StudioEntityLight       = R_StudioEntityLight;
 	api->StudioSetupLighting     = R_StudioSetupLighting;
-	api->StudioDrawPoints        = R_StudioDrawPoints;
+	api->StudioDrawPoints        = R_StudioDrawPointsOutlined;
 	api->StudioDrawHulls         = R_StudioDrawHulls;
 	api->StudioDrawAbsBBox       = R_StudioDrawAbsBBox;
 	api->StudioDrawBones         = R_StudioDrawBones;
