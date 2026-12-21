@@ -3444,11 +3444,13 @@ static void VR_PublishTouch( qboolean gun, float body_yaw )
 		vr_melee_z.value = ofs[2];
 		flags |= 64;
 
-		// the speed is measured against the head, not the body's origin: ducking
-		// (the crouch flick), mantling, stairs and moving shift the origin under
-		// a hand that isn't swinging, and that made a swing that swished
-		rel[0] = ofs[0] + cl.simorg[0] - vr.head_origin[0];
-		rel[1] = ofs[1] + cl.simorg[1] - vr.head_origin[1];
+		// sideways, the speed is against the body's origin (what the swish and the
+		// damage were tuned on; a lean or a step moves the head with the hand);
+		// up and down it's against the head, because ducking (the crouch flick),
+		// mantling and stairs shift the origin under a hand that isn't swinging,
+		// and that made a swing that swished
+		rel[0] = ofs[0];
+		rel[1] = ofs[1];
 		rel[2] = ofs[2] + cl.simorg[2] - vr.head_origin[2];
 		local[0] = rel[0] * c + rel[1] * s;
 		local[1] = rel[1] * c - rel[0] * s;

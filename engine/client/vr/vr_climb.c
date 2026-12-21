@@ -1887,36 +1887,53 @@ VR_DrawLadderExits
 
 While a hand holds a ladder, a glowing pad on the floor at each exit point
 within reach of the climb (VR_DrawTransparent's eye passes): flat additive
-HUD orange, a ring and a faint fill, pulsing like the pickup outline. The
+HUD orange hexagons, a ring and a faint fill, pulsing like the pickup outline. The
 one letting go would take now is bright, the others fade with how far
 above or below their heights the player is (gone past 64 units).
 Depth tested, so walls hide them. vr_ladderexits 0 turns them off.
 */
-#define VR_PAD_HALF   14.0f // half the pad's width: a little under the player's box
-#define VR_PAD_RING   1.6f  // the ring's width
+#define VR_PAD_RADIUS 16.0f // the hexagon's corner distance: about the player's box across
+#define VR_PAD_RING   1.8f  // the ring's width
 #define VR_PAD_LIFT   0.5f  // above the floor, so it doesn't z fight
 
 static void VR_DrawExitPad( const vr_exit_t *e, float alpha, float pulse )
 {
-	float x0 = e->dest[0] - VR_PAD_HALF, x1 = e->dest[0] + VR_PAD_HALF, y0 = e->dest[1] - VR_PAD_HALF, y1 = e->dest[1] + VR_PAD_HALF;
-	float z = e->floor + VR_PAD_LIFT, r = VR_PAD_RING;
+	float z = e->floor + VR_PAD_LIFT, inner = VR_PAD_RADIUS - VR_PAD_RING / 0.866f; // 0.866: cos 30, the ring's width across a corner
 	int ring = (int)( 230.0f * alpha * pulse ), fill = (int)( 50.0f * alpha * pulse );
-	// the ring's four strips, then the fill inside them
-	const float q[5][4] =
+	float ox[7], oy[7], ix[7], iy[7];
+
+	for( int k = 0; k <= 6; k++ )
 	{
-		{ x0, y0, x1, y0 + r }, { x0, y1 - r, x1, y1 }, { x0, y0 + r, x0 + r, y1 - r }, { x1 - r, y0 + r, x1, y1 - r },
-		{ x0 + r, y0 + r, x1 - r, y1 - r },
-	};
+		float a = DEG2RAD( 60.0f * k ), c = cosf( a ), s = sinf( a );
+
+		ox[k] = e->dest[0] + VR_PAD_RADIUS * c;
+		oy[k] = e->dest[1] + VR_PAD_RADIUS * s;
+		ix[k] = e->dest[0] + inner * c;
+		iy[k] = e->dest[1] + inner * s;
+	}
 
 	ref.dllFuncs.Begin( TRI_QUADS );
-	for( int i = 0; i < 5; i++ )
+
+	// the ring: six strips between the outer and inner hexagon
+	ref.dllFuncs.Color4ub( 255, 160, 0, ring );
+	for( int k = 0; k < 6; k++ )
 	{
-		ref.dllFuncs.Color4ub( 255, 160, 0, i < 4 ? ring : fill );
-		ref.dllFuncs.Vertex3f( q[i][0], q[i][1], z );
-		ref.dllFuncs.Vertex3f( q[i][2], q[i][1], z );
-		ref.dllFuncs.Vertex3f( q[i][2], q[i][3], z );
-		ref.dllFuncs.Vertex3f( q[i][0], q[i][3], z );
+		ref.dllFuncs.Vertex3f( ox[k], oy[k], z );
+		ref.dllFuncs.Vertex3f( ox[k + 1], oy[k + 1], z );
+		ref.dllFuncs.Vertex3f( ix[k + 1], iy[k + 1], z );
+		ref.dllFuncs.Vertex3f( ix[k], iy[k], z );
 	}
+
+	// the fill: the inner hexagon as three rhombi round its middle
+	ref.dllFuncs.Color4ub( 255, 160, 0, fill );
+	for( int m = 0; m < 3; m++ )
+	{
+		ref.dllFuncs.Vertex3f( e->dest[0], e->dest[1], z );
+		ref.dllFuncs.Vertex3f( ix[2 * m], iy[2 * m], z );
+		ref.dllFuncs.Vertex3f( ix[2 * m + 1], iy[2 * m + 1], z );
+		ref.dllFuncs.Vertex3f( ix[2 * m + 2], iy[2 * m + 2], z );
+	}
+
 	ref.dllFuncs.End( );
 }
 
