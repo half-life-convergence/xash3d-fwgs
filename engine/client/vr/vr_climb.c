@@ -75,6 +75,7 @@ GNU General Public License for more details.
 #define VR_HANG_STEP       8.0f  // the heights tried along a ladder
 #define VR_HANG_HEAD       64.0f // the head above the box bottom, standing
 #define VR_EXIT_MAX        8     // exit points kept per ladder side (besides the one over the top)
+#define VR_EXIT_LOOK       40.0f // an exit this close in height that the player faces beats a nearer one they don't
 #define VR_EXIT_CAPTURE    16.0f // letting go this far above or below an exit's heights still takes it
 #define VR_EXIT_MERGE      20.0f // landings this close in height (VR_LANDING_DROP), the same way, are one exit
 
@@ -760,25 +761,41 @@ static qboolean VR_ExitsKnown( const vr_exits_t *x, float b )
 	return x->active && ( x->done || x->next > b + VR_EXIT_CAPTURE );
 }
 
-// the exit the box bottom b takes when it lets go: the one whose heights are nearest, within VR_EXIT_CAPTURE
+static float vr_exit_look[2]; // the way the head faces (x, y, unit), set each frame by VR_UpdateClimb
+
+// the exit the box bottom b takes when it lets go: the one the player faces
+// (within VR_EXIT_LOOK in height, 60 degrees either side), else the one whose
+// heights are nearest, within VR_EXIT_CAPTURE
 static const vr_exit_t *VR_ExitsPick( const vr_exits_t *x, float b )
 {
-	const vr_exit_t *best = NULL;
-	float best_d = VR_EXIT_CAPTURE + 0.01f;
+	const vr_exit_t *best = NULL, *faced = NULL;
+	float best_d = VR_EXIT_CAPTURE + 0.01f, best_c = 0.5f;
 
 	for( int i = 0; i < x->sides; i++ )
 	{
 		const vr_exit_t *e = &x->side[i];
 		float d = b < e->lo ? e->lo - b : ( b > e->hi ? b - e->hi : 0.0f );
+		float to[2] = { e->dest[0] - cl.simorg[0], e->dest[1] - cl.simorg[1] };
+		float len = sqrtf( to[0] * to[0] + to[1] * to[1] ), c;
 
 		if( d < best_d )
 		{
 			best_d = d;
 			best = e;
 		}
+
+		if( d > VR_EXIT_LOOK || len < 1.0f )
+			continue;
+
+		c = ( to[0] * vr_exit_look[0] + to[1] * vr_exit_look[1] ) / len;
+		if( c > best_c )
+		{
+			best_c = c;
+			faced = e;
+		}
 	}
 
-	return best;
+	return faced ? faced : best;
 }
 
 /*
@@ -1029,6 +1046,9 @@ void VR_UpdateClimb( const qboolean valid[2], const vec3_t tracked[2], const vec
 {
 	qboolean allowed = cls.state == ca_active && cls.key_dest == key_game
 		&& cl.local.health > 0 && !cl.intermission && !cl_nopred.value;
+
+	vr_exit_look[0] = cosf( DEG2RAD( head_yaw ));
+	vr_exit_look[1] = sinf( DEG2RAD( head_yaw ));
 
 	if( !allowed )
 	{
