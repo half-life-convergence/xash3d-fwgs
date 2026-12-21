@@ -1973,6 +1973,7 @@ R_StudioDrawPoints
 ===============
 */
 static qboolean g_studio_outline_pass; // R_StudioDrawPointsOutlined is drawing the VR outline shell
+static qboolean g_studio_outline_only; // R_DrawPickOutline is drawing the model again, for its outline alone
 
 static void R_StudioDrawPoints( void )
 {
@@ -2756,6 +2757,10 @@ VR: a rim round the pickup a hand is locked on to, seen through the world
 stencil with nothing else written, then a flat shell pushed out a little
 along its normals is drawn, far faces only, where the mark isn't. Neither
 tests depth. HUD orange, like the weapon selection and the menus.
+
+All of it happens when R_DrawPickOutline draws the model once more, after
+the rest of the scene: drawn along with the model, whatever came after it in
+the lists (the table it stands on, a railing behind) painted over the rim.
 ===============
 */
 static void R_StudioDrawPointsOutlined( void )
@@ -2763,10 +2768,13 @@ static void R_StudioDrawPointsOutlined( void )
 	const int shell_amt = 56; // pushed out amt / 128 units (about 8 mm)
 	const GLuint bit = 0x80;  // of the stencil, the eye buffers have one
 
-	R_StudioDrawPoints( );
+	if( !g_studio_outline_only )
+	{
+		R_StudioDrawPoints( );
+		return;
+	}
 
-	if( !FBitSet( RI.rvp.flags, RF_ENTITY_OUTLINE ) || !m_pStudioHeader || !RI.currententity
-		|| RI.currententity->index != RI.rvp.outline_entity || RI.currententity->player || RI.currententity == tr.viewent )
+	if( !m_pStudioHeader )
 		return;
 
 	entity_state_t *st = &RI.currententity->curstate;
@@ -3355,6 +3363,17 @@ static void R_StudioDrawModelInternal( cl_entity_t *e, int flags )
 	}
 }
 
+static cl_entity_t *R_FindEntityByIndex( int index, cl_entity_t **entities, uint num_entities )
+{
+	for( uint i = 0; i < num_entities; i++ )
+	{
+		if( entities[i]->index == index )
+			return entities[i];
+	}
+
+	return NULL;
+}
+
 static cl_entity_t *R_FindParentEntity( cl_entity_t *e, cl_entity_t **entities, uint num_entities )
 {
 	for( uint i = 0; i < num_entities; i++ )
@@ -3409,6 +3428,37 @@ void R_DrawStudioModel( cl_entity_t *e )
 	{
 		R_StudioDrawModelInternal( e, STUDIO_RENDER|STUDIO_EVENTS );
 	}
+}
+
+/*
+=================
+R_DrawPickOutline
+
+VR: the outline of the pickup a hand is locked on to, on top of the scene
+(see R_StudioDrawPointsOutlined). Only if it is in this view's lists.
+=================
+*/
+void R_DrawPickOutline( void )
+{
+	cl_entity_t *e;
+
+	if( !FBitSet( RI.rvp.flags, RF_ENTITY_OUTLINE ) || FBitSet( RI.rvp.flags, RF_ONLY_CLIENTDRAW ))
+		return;
+
+	e = R_FindEntityByIndex( RI.rvp.outline_entity, tr.draw_list->solid_entities, tr.draw_list->num_solid_entities );
+	if( !e )
+		e = R_FindEntityByIndex( RI.rvp.outline_entity, tr.draw_list->trans_entities, tr.draw_list->num_trans_entities );
+	if( !e || e->player || !e->model || e->model->type != mod_studio )
+		return;
+
+	RI.currententity = e;
+	RI.currentmodel = e->model;
+	tr.blend = 1.0f;
+
+	g_studio_outline_only = true;
+	R_StudioSetupTimings();
+	R_StudioDrawModelInternal( e, STUDIO_RENDER );
+	g_studio_outline_only = false;
 }
 
 /*
