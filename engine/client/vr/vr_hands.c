@@ -206,7 +206,7 @@ static int VR_GripSequence( const model_t *weapon )
 	return seq;
 }
 
-static qboolean VR_HasSuit( void )
+qboolean VR_HasSuit( void )
 {
 	if( vr_debug_handsuit.value >= 0.0f )
 		return vr_debug_handsuit.value != 0.0f;

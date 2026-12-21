@@ -365,6 +365,7 @@ void VR_LoadModels( void )
 	VR_LoadWeaponModels( );
 	VR_LoadGrips( ); // after the VR models: they need none
 	VR_LoadHandModel( );
+	VR_LoadHandScreen( );
 	VR_ResolveGrabPoses( );
 	VR_LoadReloadModels( );
 	VR_ClimbLoadSounds( );

@@ -2305,6 +2305,10 @@ void CL_ParseUserMessage( sizebuf_t *msg, int svc_num, connprotocol_t proto )
 	// the ground shakes: the hands rumble too (the client still shakes)
 	if( !Q_strcmp( clgame.msg[i].name, "ScreenShake" ))
 		VR_HapticShake( pbuf, iSize );
+
+	// the suit's armor, for the screen on the off hand (the HUD gets it too)
+	if( !Q_strcmp( clgame.msg[i].name, "Battery" ))
+		VR_HandScreenBattery( pbuf, iSize );
 #endif
 
 	if( clgame.msg[i].func )

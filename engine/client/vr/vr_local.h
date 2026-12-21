@@ -153,6 +153,14 @@ void VR_LoadHandModel( void );  // with the map, from VR_LoadModels
 int VR_HandSequence( const char *name ); // a hands.mdl animation by name, -1 if missing
 void VR_AddHands( const qboolean valid[2], const vec3_t origin[2], const vec3_t angles[2], const model_t *held, const int pose[2] ); // end of VR_UpdateHands; pose: -1 = from the fingers, else a grab pose
 void VR_HandsInfo( void );      // for vr_info
+qboolean VR_HasSuit( void );    // the player wears the HEV suit
+
+// vr_handscreen.c: health, armor and ammo above the back of the left hand
+void VR_HandScreenInit( void );  // registers its cvar, from VR_Init
+void VR_LoadHandScreen( void );  // with the map, from VR_LoadModels
+void VR_UpdateHandScreen( qboolean allowed, const vec3_t hand, const vec3_t hand_angles, const vec3_t head, const vec3_t head_angles ); // from VR_UpdateHands
+void VR_DrawHandScreen( void );  // from VR_DrawTransparent
+void VR_HandScreenInfo( void );  // for vr_info
 
 // vr_reload.c
 void VR_ReloadInit( void );        // registers its cvar, from VR_Init

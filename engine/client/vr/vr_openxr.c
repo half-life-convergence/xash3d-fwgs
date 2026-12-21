@@ -2376,6 +2376,7 @@ void VR_DrawTransparent( void )
 
 	VR_DrawHandMarkers( vr.hand_valid, (const vec3_t *)vr.hand_origin, (const vec3_t *)vr.hand_angles );
 	VR_DrawLadderExits( );
+	VR_DrawHandScreen( );
 
 	if( !vr.beam_valid[0] && !vr.beam_valid[1] )
 		return;
@@ -3710,6 +3711,9 @@ static void VR_UpdateHands( const ref_viewpass_t *rvp, const vec3_t head )
 	if( !vr_handweapon.value || !vr.hand_valid[VR_HAND_RIGHT] || !Cvar_VariableValue( "r_drawviewmodel" ))
 		held = NULL;
 	VR_AddHands( vr.hand_valid, (const vec3_t *)vr.hand_origin, (const vec3_t *)vr.hand_angles, held, vr.hand_pose );
+	// not while the hand is busy: on the gun, on a ladder or holding ammo
+	VR_UpdateHandScreen( vr.hand_valid[VR_HAND_LEFT] && vr.grab_point < 0 && !VR_ClimbHolding( VR_HAND_LEFT ) && !VR_ReloadHolding( ) && !VR_MenuOpen( ),
+		vr.hand_origin[VR_HAND_LEFT], vr.hand_angles[VR_HAND_LEFT], vr.head_origin, vr.head_angles );
 	VR_WallHaptics( );
 	VR_PublishTouch( clgame.viewent.model && vr_handweapon.value && vr.hand_valid[VR_HAND_RIGHT], rvp->viewangles[YAW] );
 	if( vr.hand_valid[VR_HAND_LEFT] )
@@ -5397,6 +5401,7 @@ static void VR_Info_f( void )
 		VR_HapticsInfo( );
 		VR_ClimbInfo( );
 		VR_HandsInfo( );
+		VR_HandScreenInfo( );
 		VR_GripInfo( clgame.viewent.model );
 	}
 }
@@ -5566,6 +5571,7 @@ void VR_Init( void )
 	Cvar_RegisterVariable( &vr_handpitch );
 	VR_WeaponModelsInit( );
 	VR_HandsInit( );
+	VR_HandScreenInit( );
 	VR_ReloadInit( );
 	VR_HapticsInit( );
 	VR_ClimbInit( );
