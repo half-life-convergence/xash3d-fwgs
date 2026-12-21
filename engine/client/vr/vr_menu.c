@@ -96,7 +96,7 @@ player stands (VR_MainMenuPlace), since spawn points are often cramped.
 #define VR_MENU_DIVIDER_X ( VR_MENU_BOX_X + VR_MENU_BOX_W + 20 ) // the HUD's divider beside the pointed box
 #define VR_MENU_HELP_X   ( VR_MENU_BOX_X + VR_MENU_BOX_W + 44 ) // the pointed item's description
 #define VR_MENU_HELP_W   ( VR_MENU_WIDTH - VR_MENU_HELP_X - 40 )
-#define VR_MENU_ROW_H    54  // option rows (pages with settings): nine fit
+#define VR_MENU_ROW_H    50  // option rows (pages with settings): ten fit
 #define VR_MENU_ROW_GAP  6
 #define VR_MENU_ARROW    32  // the original menu's 16 x 16 arrows, doubled
 #define VR_MENU_VALUE_W  230 // an option's value with its arrows, at the row's right end
@@ -132,6 +132,7 @@ typedef enum
 	VR_MA_RESUME = 0,
 	VR_MA_PAGE, // to the item's page (a level deeper)
 	VR_MA_OPTION, // steps the item's setting
+	VR_MA_CALIBRATE, // the head's height now becomes the game's eye height (vr_calibrate)
 	VR_MA_QUIT,
 	VR_MA_QUIT_YES,
 	VR_MA_HAZARD,
@@ -374,6 +375,7 @@ static const vr_menu_item_t vr_menu_game_items[] =
 	VR_ROW( "Room scale", "Walking in your room moves you in the game.", vr_opt_roomscale ),
 	VR_ROW( "Instant crouch", "Crouching is at once, not the original delay.", vr_opt_instantduck ),
 	VR_ROW( "Jump crouches", "Jumping tucks the legs, for ledges and vents.", vr_opt_autocrouch ),
+	{ "Reset height", "Stand or sit as you'll play, then press: this is your standing height.", VR_MA_CALIBRATE, VR_BTN_NONE },
 	{ "Done", "", VR_MA_BACK, VR_BTN_DONE },
 };
 
@@ -1630,6 +1632,9 @@ static void VR_MenuActivate( int index, int part, vr_menu_action_t action )
 		Cbuf_AddText( va( "save \"%s\"\n", vr_save_chosen ));
 		break;
 	case VR_MA_NONE:
+		break;
+	case VR_MA_CALIBRATE:
+		Cbuf_AddText( "vr_calibrate\n" );
 		break;
 	case VR_MA_OPTION:
 	{
