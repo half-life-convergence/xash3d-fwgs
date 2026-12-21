@@ -169,7 +169,9 @@ void VR_LoadWheel( void );       // its pictures and sounds, with the map, from 
 qboolean VR_WheelEnabled( void ); // vr_weaponwheel
 qboolean VR_WheelShow( int hand ); // opens it at the hand; false if the hand or head can't be located
 void VR_WheelUpdate( void );     // once a frame: follows the hand
-qboolean VR_WheelClose( int *id ); // closes it; true if it pointed at something: a weapon id, 0 = empty hands
+int VR_WheelClose( void );       // closes it: the weapon id picked, 0 = empty hands, -1 = nothing
+void VR_WheelTrack( void );      // once a frame: remembers the weapon held
+int VR_WheelMiddle( void );      // what a quick press takes: 0 = empty hands (a weapon is held), else the last weapon's id, -1 = none known
 void VR_WheelCancel( void );     // closes it without picking
 qboolean VR_WheelOpen( void );
 int VR_WheelHand( void );        // the hand it's open on

@@ -802,6 +802,22 @@ static float VR_Deadzone( float v )
 	return ( v - ( v > 0 ? dz : -dz )) / ( 1.0f - dz );
 }
 
+// takes what the weapon wheel picked: a weapon id, 0 = empty hands, or -1,
+// which with empty hands lets the game choose a weapon
+static void VR_TakeWeapon( int id )
+{
+	if( id > 0 )
+	{
+		Cbuf_AddTextf( "vr_selectweapon %d\n", id );
+		Con_Reportf( "VR: taking weapon %d\n", id );
+	}
+	else if( id == 0 ? VR_HoldsWeapon( ) : !VR_HoldsWeapon( ) && VR_HasWeapons( ))
+	{
+		vri.holster_pending = true;
+		Con_Reportf( "VR: %s\n", id == 0 ? "putting the weapon away" : "drawing a weapon" );
+	}
+}
+
 /*
 VR_PreCreateMove
 
@@ -818,6 +834,7 @@ void VR_PreCreateMove( float frametime )
 		return;
 
 	VR_ReadActions( );
+	VR_WheelTrack( );
 
 	// the wheel goes without picking when something else takes over: the
 	// pause menu, the console, death, a load, or the session losing focus
@@ -870,12 +887,13 @@ void VR_PreCreateMove( float frametime )
 	}
 	vri.run_was_down = vri.run_button;
 
-	// the next weapon button: a tap switches at once (hlsdk's vr_nextweapon;
-	// Half-Life's weapon menu isn't drawn in the headset), or with empty
-	// hands draws the last weapon again. Held for VR_WHEEL_HOLD it opens the
-	// weapon wheel, and letting go takes what the hand points at. With
-	// vr_weaponwheel 0, held for VR_HOLSTER_HOLD it puts the weapon away.
-	// Drawing and putting away are the game's VR_IMPULSE_HOLSTER.
+	// the next weapon button works like Half-Life: Alyx's: a tap takes the
+	// wheel's middle (puts the weapon away, or with empty hands draws the last
+	// one), held for VR_WHEEL_HOLD it opens the weapon wheel, and letting go
+	// takes what the hand points at. With vr_weaponwheel 0 a tap is the next
+	// weapon (hlsdk's vr_nextweapon; Half-Life's weapon menu isn't drawn in
+	// the headset) or draws the last one, and held for VR_HOLSTER_HOLD it puts
+	// the weapon away. Drawing and putting away are VR_IMPULSE_HOLSTER.
 	if( vri.nextweapon && !vri.nextweapon_was_down )
 	{
 		vri.nextweapon_down = host.realtime;
@@ -895,43 +913,33 @@ void VR_PreCreateMove( float frametime )
 		}
 		else if( VR_HoldsWeapon( ))
 		{
-			vri.holster_pending = true;
+			VR_TakeWeapon( 0 );
 			VR_HapticPlay( VR_HAND_RIGHT, VR_HAP_CLICK, 0.7f );
-			Con_Reportf( "VR: putting the weapon away\n" );
 		}
 	}
 	else if( !vri.nextweapon && vri.nextweapon_was_down )
 	{
-		int id;
-
 		if( VR_WheelOpen( ))
 		{
 			int hand = VR_WheelHand( );
+			int id = VR_WheelClose( );
 
-			if( VR_WheelClose( &id ))
+			if( id >= 0 )
 			{
-				if( id > 0 )
-				{
-					Cbuf_AddTextf( "vr_selectweapon %d\n", id );
-					Con_Reportf( "VR: wheel picked weapon %d\n", id );
-				}
-				else if( VR_HoldsWeapon( ))
-				{
-					vri.holster_pending = true;
-					Con_Reportf( "VR: wheel picked empty hands\n" );
-				}
+				VR_TakeWeapon( id );
 				VR_HapticPlay( hand, VR_HAP_CLICK, 0.7f );
 			}
 		}
 		else if( !vri.nextweapon_held && cls.key_dest == key_game )
 		{
-			if( VR_HoldsWeapon( ))
-				Cbuf_AddText( "vr_nextweapon\n" );
-			else if( VR_HasWeapons( ))
+			if( VR_WheelEnabled( ))
 			{
-				vri.holster_pending = true;
-				Con_Reportf( "VR: drawing the last weapon\n" );
+				VR_TakeWeapon( VR_WheelMiddle( ));
+				VR_HapticPlay( vri.nextweapon_hand, VR_HAP_CLICK, 0.7f );
 			}
+			else if( VR_HoldsWeapon( ))
+				Cbuf_AddText( "vr_nextweapon\n" );
+			else VR_TakeWeapon( -1 );
 		}
 	}
 	VR_WheelUpdate( );

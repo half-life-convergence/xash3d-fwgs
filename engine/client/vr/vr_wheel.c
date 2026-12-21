@@ -28,10 +28,11 @@ extern triangleapi_t gTriApi; // cl_game.c, for TexCoord2f
 
 // Holding the next weapon button opens a wheel of Half-Life's weapon icons
 // around the hand that holds the button. Moving that hand toward an icon
-// points at it, letting go of the button takes it; letting go in the middle
-// keeps what's in the hand. Every weapon has its own fixed place, grouped as
-// in the HUD's five slots, so the hand learns where each one is. At the
-// bottom is "empty hands".
+// points at it, letting go of the button takes it. Every weapon has its own
+// fixed place, grouped as in the HUD's five slots, so the hand learns where
+// each one is. In the middle, as in Half-Life: Alyx, is what a quick press of
+// the button takes: the empty hand while a weapon is held, else the weapon
+// held last.
 //
 // The wheel is placed in the play space when it opens and stays there, so
 // walking or turning with the sticks carries it along. The hand's movement is
@@ -45,12 +46,12 @@ static CVAR_DEFINE_AUTO( vr_noammo, "0", 0, "set by the game: weapons out of amm
 
 #define VR_WHEEL_ICON_W    0.07f  // metres
 #define VR_WHEEL_ICON_H    ( VR_WHEEL_ICON_W * 45.0f / 170.0f ) // the icons' shape
+#define VR_WHEEL_HAND_UNIT 0.0013f // the empty hand's picture, metres per unit of its blocks
 #define VR_WHEEL_ROW       0.023f // between the weapons of one slot
 #define VR_WHEEL_DEAD      0.035f // the pointer this close to the middle points at nothing
 #define VR_WHEEL_STICKY    0.004f // another icon has to be this much closer to take over
 #define VR_WHEEL_GAIN      1.2f   // the pointer moves this much further than the hand
 #define VR_WHEEL_MIN_DIST  0.35f  // from the head, a wheel opened near the face is pushed away
-#define VR_WHEEL_EMPTY     0      // the id of "empty hands"
 
 typedef struct
 {
@@ -75,11 +76,10 @@ static const vr_wheel_def_t vr_wheel_defs[] =
 	{ 14, "weapon_satchel", 4, 1 },
 	{ 13, "weapon_tripmine", 4, 2 },
 	{ 15, "weapon_snark", 4, 3 },
-	{ VR_WHEEL_EMPTY, NULL, 5, 0 },
 };
 
 #define VR_WHEEL_ITEMS ARRAYSIZE( vr_wheel_defs )
-#define VR_WHEEL_SLOTS 6
+#define VR_WHEEL_SLOTS 5
 
 // each slot's middle on the wheel (right, up) and how many places it has
 static const struct
@@ -93,7 +93,6 @@ static const struct
 	{  0.095f, -0.050f, 3 }, // primary
 	{ -0.095f, -0.050f, 4 }, // heavy
 	{ -0.095f,  0.055f, 4 }, // thrown
-	{  0.0f,   -0.105f, 1 }, // empty hands, at the bottom
 };
 
 typedef struct
@@ -108,7 +107,9 @@ static struct
 
 	qboolean   open;
 	int        hand;
-	int        hover;  // index into vr_wheel_defs, -1 = nothing
+	int        hover;  // index into vr_wheel_defs, -1 = the middle
+	int        middle; // what the middle holds, see VR_WheelMiddle
+	int        last;   // the weapon id held last, 0 = none yet
 	XrVector3f start;  // the hand when it opened, play space
 	XrVector3f center; // the wheel's middle
 	XrVector3f right, up; // its plane, unit length
@@ -221,8 +222,7 @@ void VR_LoadWheel( void )
 
 	for( i = 0; i < VR_WHEEL_ITEMS; i++ )
 	{
-		if( vr_wheel_defs[i].id != VR_WHEEL_EMPTY )
-			VR_WheelLoadPics( i );
+		VR_WheelLoadPics( i );
 	}
 
 	S_RegisterSound( "common/wpn_hudon.wav" );
@@ -231,9 +231,43 @@ void VR_LoadWheel( void )
 
 static qboolean VR_WheelHas( int item )
 {
-	int id = vr_wheel_defs[item].id;
+	return FBitSet( cl.local.weapons, BIT( vr_wheel_defs[item].id )) != 0;
+}
 
-	return id == VR_WHEEL_EMPTY || FBitSet( cl.local.weapons, BIT( id ));
+static int VR_WheelItem( int id )
+{
+	int i;
+
+	for( i = 0; i < VR_WHEEL_ITEMS; i++ )
+	{
+		if( vr_wheel_defs[i].id == id )
+			return i;
+	}
+
+	return -1;
+}
+
+// the weapon in the hand by the game's latest data, 0 = empty hands
+static int VR_WheelHeld( void )
+{
+	return cl.frames[cl.parsecountmod].clientdata.m_iId;
+}
+
+void VR_WheelTrack( void )
+{
+	if( cls.state == ca_active && VR_WheelHeld( ) > 0 )
+		vrw.last = VR_WheelHeld( );
+}
+
+int VR_WheelMiddle( void )
+{
+	int item;
+
+	if( VR_WheelHeld( ) > 0 )
+		return 0;
+
+	item = VR_WheelItem( vrw.last );
+	return item >= 0 && VR_WheelHas( item ) ? vrw.last : -1;
 }
 
 // an item's place on the wheel, metres right and up from the middle
@@ -297,7 +331,7 @@ static void VR_WheelPoint( void )
 		return;
 
 	vrw.hover = best;
-	if( best >= 0 )
+	if( best >= 0 || vrw.middle >= 0 )
 	{
 		VR_HapticPlay( vrw.hand, VR_HAP_HOVER, 1.0f );
 		S_StartLocalSound( "common/wpn_moveselect.wav", VOL_NORM, false );
@@ -347,6 +381,7 @@ qboolean VR_WheelShow( int hand )
 	vrw.placed = false;
 	vrw.hand = hand;
 	vrw.hover = -1;
+	vrw.middle = VR_WheelMiddle( );
 	vrw.pointer[0] = vrw.pointer[1] = 0.0f;
 
 	VR_HapticPlay( hand, VR_HAP_TICK, 1.0f );
@@ -366,21 +401,19 @@ void VR_WheelCancel( void )
 	vrw.open = vrw.placed = false;
 }
 
-// closes the wheel: false if the pointer was on nothing, else the weapon id
-// it was on, 0 for empty hands
-qboolean VR_WheelClose( int *id )
+// closes the wheel: what it pointed at, a weapon id or 0 for empty hands, or
+// what the middle holds (-1 = nothing there)
+int VR_WheelClose( void )
 {
-	qboolean picked;
-
 	if( !vrw.open )
-		return false;
+		return -1;
 
 	VR_WheelPoint( );
-	picked = vrw.hover >= 0 && VR_WheelHas( vrw.hover );
-	if( picked )
-		*id = vr_wheel_defs[vrw.hover].id;
 	VR_WheelCancel( );
-	return picked;
+
+	if( vrw.hover >= 0 && VR_WheelHas( vrw.hover ))
+		return vr_wheel_defs[vrw.hover].id;
+	return vrw.middle;
 }
 
 // the wheel's middle and one metre right and up of it, in the play space, for
@@ -453,68 +486,92 @@ static void VR_WheelQuad( float x, float y, float w, float h, const vr_wheel_pic
 	ref.dllFuncs.End( );
 }
 
+// a place's dim backing, brighter while pointed at
+static void VR_WheelBacking( float x, float y, qboolean hover )
+{
+	if( hover )
+		VR_WheelQuad( x, y, VR_WHEEL_ICON_W + 0.006f, VR_WHEEL_ICON_H + 0.004f, NULL, 110, 70, 0, 230 );
+	else VR_WheelQuad( x, y, VR_WHEEL_ICON_W, VR_WHEEL_ICON_H, NULL, 20, 14, 0, 160 );
+}
+
+static void VR_WheelWeapon( int item, float x, float y, qboolean hover )
+{
+	int r = 255, g = 160, b = 0; // the HUD's orange
+
+	if( FBitSet( (int)vr_noammo.value, BIT( vr_wheel_defs[item].id )))
+	{
+		r = 250;
+		g = 0;
+	}
+
+	VR_WheelQuad( x, y, VR_WHEEL_ICON_W, VR_WHEEL_ICON_H, &vrw.pics[item][hover], r, g, b, hover ? 255 : 225 );
+}
+
+// there's no picture of an empty hand among the HUD's: an open one in blocks,
+// palm, four fingers and the thumb
+static void VR_WheelHandIcon( qboolean hover )
+{
+	static const float blocks[6][4] = // middle x, y, width, height, in VR_WHEEL_HAND_UNIT
+	{
+		{  0.0f, -3.0f, 9.0f, 7.0f },
+		{ -3.5f,  3.0f, 1.7f, 4.4f },
+		{ -1.2f,  3.7f, 1.7f, 5.8f },
+		{  1.1f,  3.5f, 1.7f, 5.4f },
+		{  3.4f,  2.6f, 1.7f, 3.6f },
+		{ -6.2f, -1.8f, 2.6f, 2.4f },
+	};
+	int i;
+
+	for( i = 0; i < 6; i++ )
+		VR_WheelQuad( blocks[i][0] * VR_WHEEL_HAND_UNIT, blocks[i][1] * VR_WHEEL_HAND_UNIT,
+			blocks[i][2] * VR_WHEEL_HAND_UNIT, blocks[i][3] * VR_WHEEL_HAND_UNIT,
+			NULL, 255, 160, 0, hover ? 255 : 190 );
+}
+
 // from VR_DrawTransparent in the eye passes, with depth testing off: a menu
 // in the hand mustn't sink into a wall
 void VR_DrawWheel( void )
 {
-	int i;
+	int i, middle;
+	float x, y;
 
 	if( !vrw.open || !vrw.placed )
 		return;
 
+	middle = vrw.middle > 0 ? VR_WheelItem( vrw.middle ) : -1;
 	ref.dllFuncs.CullFace( TRI_NONE );
 
 	// the dim backings first, so the icons read against bright walls
 	ref.dllFuncs.TriRenderMode( kRenderTransAlpha );
 	for( i = 0; i < VR_WHEEL_ITEMS; i++ )
 	{
-		float x, y;
-
 		if( !VR_WheelHas( i ))
 			continue;
 		VR_WheelItemPlace( i, &x, &y );
-		if( i == vrw.hover )
-			VR_WheelQuad( x, y, VR_WHEEL_ICON_W + 0.006f, VR_WHEEL_ICON_H + 0.004f, NULL, 110, 70, 0, 230 );
-		else VR_WheelQuad( x, y, VR_WHEEL_ICON_W, VR_WHEEL_ICON_H, NULL, 20, 14, 0, 160 );
+		VR_WheelBacking( x, y, i == vrw.hover );
 	}
+	if( vrw.middle >= 0 )
+		VR_WheelBacking( 0.0f, 0.0f, vrw.hover < 0 );
 
 	ref.dllFuncs.TriRenderMode( kRenderTransAdd );
 	for( i = 0; i < VR_WHEEL_ITEMS; i++ )
 	{
-		qboolean hover = i == vrw.hover;
-		int id = vr_wheel_defs[i].id;
-		int r = 255, g = 160, b = 0; // the HUD's orange
-		float x, y;
-
 		if( !VR_WheelHas( i ))
 			continue;
 		VR_WheelItemPlace( i, &x, &y );
-
-		if( id == VR_WHEEL_EMPTY )
-		{
-			// no picture for it: an empty frame
-			const float w = VR_WHEEL_ICON_W * 0.4f, h = VR_WHEEL_ICON_H * 0.75f, line = 0.0012f;
-			int a = hover ? 255 : 170;
-
-			VR_WheelQuad( x, y + h * 0.5f, w, line, NULL, r, g, b, a );
-			VR_WheelQuad( x, y - h * 0.5f, w, line, NULL, r, g, b, a );
-			VR_WheelQuad( x - w * 0.5f, y, line, h, NULL, r, g, b, a );
-			VR_WheelQuad( x + w * 0.5f, y, line, h, NULL, r, g, b, a );
-			continue;
-		}
-
-		if( FBitSet( (int)vr_noammo.value, BIT( id )))
-		{
-			r = 250;
-			g = 0;
-		}
-
-		VR_WheelQuad( x, y, VR_WHEEL_ICON_W, VR_WHEEL_ICON_H, &vrw.pics[i][hover], r, g, b, hover ? 255 : 225 );
+		VR_WheelWeapon( i, x, y, i == vrw.hover );
 	}
+	if( middle >= 0 )
+		VR_WheelWeapon( middle, 0.0f, 0.0f, vrw.hover < 0 );
+	else if( vrw.middle == 0 )
+		VR_WheelHandIcon( vrw.hover < 0 );
 
-	// where the hand points: the middle, and the pointer
-	VR_WheelQuad( 0.0f, 0.0f, 0.004f, 0.004f, NULL, 255, 160, 0, 90 );
-	VR_WheelQuad( vrw.pointer[0], vrw.pointer[1], 0.006f, 0.006f, NULL, 255, 200, 80, 255 );
+	// where the hand points
+	if( vrw.middle < 0 )
+		VR_WheelQuad( 0.0f, 0.0f, 0.004f, 0.004f, NULL, 255, 160, 0, 90 );
+	// (not while it rests on the middle's picture)
+	if( vrw.middle < 0 || fabsf( vrw.pointer[0] ) > 0.012f || fabsf( vrw.pointer[1] ) > 0.012f )
+		VR_WheelQuad( vrw.pointer[0], vrw.pointer[1], 0.006f, 0.006f, NULL, 255, 200, 80, 255 );
 
 	ref.dllFuncs.CullFace( TRI_FRONT );
 	ref.dllFuncs.TriRenderMode( kRenderNormal );
@@ -527,10 +584,10 @@ void VR_WheelInfo( void )
 	for( i = 0; i < VR_WHEEL_ITEMS; i++ )
 		loaded += vrw.pics[i][0].sprite != NULL;
 
-	Con_Printf( "VR: weapon wheel: %s, pointing at %s (%.3f %.3f), %d of %d pictures, weapons 0x%x, out of ammo 0x%x\n",
+	Con_Printf( "VR: weapon wheel: %s, pointing at %s (%.3f %.3f), middle %d, last weapon %d, %d of %d pictures, weapons 0x%x, out of ammo 0x%x\n",
 		vrw.open ? "open" : "closed",
-		vrw.open && vrw.hover >= 0 ? ( vr_wheel_defs[vrw.hover].name ? vr_wheel_defs[vrw.hover].name : "empty hands" ) : "nothing",
-		vrw.pointer[0], vrw.pointer[1], loaded, (int)VR_WHEEL_ITEMS - 1, cl.local.weapons, (int)vr_noammo.value );
+		vrw.open && vrw.hover >= 0 ? vr_wheel_defs[vrw.hover].name : "the middle",
+		vrw.pointer[0], vrw.pointer[1], VR_WheelMiddle( ), vrw.last, loaded, (int)VR_WHEEL_ITEMS, cl.local.weapons, (int)vr_noammo.value );
 }
 
 #endif // XASH_OPENXR
